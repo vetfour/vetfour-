@@ -283,7 +283,7 @@ static void __cdecl Hooked_DrawString(const char* s) {
     }
 
     // 3) Record unmatched strings for dictionary expansion, then original ASCII rendering
-    LogUnmatched(s);
+    // LogUnmatched disabled in v15 for zero disk I/O stutter
     g_origDrawString(s);
 }
 
@@ -401,7 +401,7 @@ static std::string NormalizeFmtTags(const char* s) {
 static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
     if (!s || !*s) { g_origDrawFmt(s, a2, a3); return; }
 
-    if (g_fmtLog && g_seenFmt.size() < 500) {
+    if (false && g_fmtLog && g_seenFmt.size() < 500) {
         std::string k(s);
         if (g_seenFmt.find(k) == g_seenFmt.end()) {
             g_seenFmt[k] = 1;
@@ -427,7 +427,7 @@ static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
         std::wstring ws = Utf8ToWide(s);
         if (!ws.empty()) { std::wstring d = StripBrackets(ws); RenderWideToFramebuffer(d.c_str()); return; }
     }
-    LogUnmatched(s);
+    // LogUnmatched disabled in v15 for zero disk I/O stutter
     g_origDrawFmt(s, a2, a3);
 }
 
@@ -495,7 +495,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             LoadDictionary();
             InstallHook();
             InstallFmtHook();
-            InstallFlightMeasureHook();
+            // FlightMeasureStr hook disabled in v15 to keep xwa_ddraw_d3d11 100% stable in flight.
             return 0;
         }
         Sleep(100);
@@ -519,7 +519,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v14 (Formatted Text: 3-arg pass-through + \x02/\x01 -> [ ] normalize) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
