@@ -246,10 +246,9 @@ static void ScanFlightFontXrefs() {
     uint8_t* textStart = (uint8_t*)0x00401000u;
     size_t textSize = 0x000DA860u;
     struct { const char* name; uint32_t va; } targets[] = {
-        {"TINY_PTR",  PTR_TINY_FNT},
-        {"MICRO_PTR", PTR_MICRO_FNT},
+        {"ACTIVE_FNT", 0x00592648u},
     };
-    for (size_t t = 0; t < 2; ++t) {
+    for (size_t t = 0; t < 1; ++t) {
         uint32_t needle = targets[t].va;
         int hits = 0;
         for (size_t i = 0; i + 4 <= textSize; ++i) {
@@ -262,7 +261,7 @@ static void ScanFlightFontXrefs() {
                 size_t b = (i + 24 <= textSize) ? i + 24 : textSize;
                 for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
                 LogMsg("\n");
-                if (++hits >= 16) break;
+                if (++hits >= 40) break;
             }
         }
     }
@@ -328,7 +327,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v4 (External Dict + Flight Probe) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v5 (External Dict + Active Flight Font Xref Probe) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
