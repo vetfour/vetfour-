@@ -242,6 +242,43 @@ static void __cdecl Hooked_DrawString(const char* s) {
     g_origDrawString(s);
 }
 
+static void FindFlightPointers() {
+    uint8_t* textStart = (uint8_t*)0x00401000u;
+    size_t textSize = 0x000DA860u;
+    struct { const char* name; uint32_t va; } funcs[] = {
+        {"FlightDrawChar16_A", 0x00479430u},
+        {"FlightDrawChar16_B", 0x00479710u},
+        {"FlightDrawChar8_A",  0x0047B240u},
+        {"FlightDrawChar8_B",  0x0047B6F0u},
+    };
+    for (int f = 0; f < 4; ++f) {
+        uint32_t needle = funcs[f].va;
+        int hits = 0;
+        for (size_t i = 0; i + 4 <= textSize; ++i) {
+            uint32_t val;
+            memcpy(&val, textStart + i, 4);
+            if (val == needle) {
+                uint32_t va = (uint32_t)(0x00401000u + i);
+                LogMsg("[PTR_REF] %-18s (0x%08X) at 0x%08X  bytes:", funcs[f].name, needle, va);
+                size_t a = (i >= 8) ? i - 8 : 0;
+                size_t b = (i + 16 <= textSize) ? i + 16 : textSize;
+                for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
+                LogMsg("\n");
+                if (++hits >= 12) break;
+            }
+        }
+    }
+    // Also dump 64 bytes around the first 2 callers of FlightMeasureStr (0x0041D6D8, 0x0042DD48)
+    uint32_t callers[] = {0x0041D6D8u, 0x0042DD48u};
+    for (int c = 0; c < 2; ++c) {
+        LogMsg("[AROUND_MEASURE] 0x%08X:", callers[c]);
+        uint8_t* p = (uint8_t*)(callers[c] - 16);
+        for (int k = 0; k < 48; ++k) LogMsg(" %02X", p[k]);
+        LogMsg("\n");
+    }
+    LogMsg("[DONE] Flight pointer scan complete.\n");
+}
+
 static void FindFlightStringCallers() {
     uint8_t* textStart = (uint8_t*)0x00401000u;
     size_t textSize = 0x000DA860u;
@@ -348,7 +385,7 @@ static DWORD WINAPI InitThread(LPVOID) {
         if (memcmp(target, kExpected, 7) == 0) {
             LoadDictionary();
             InstallHook();
-            FindFlightStringCallers();
+            FindFlightPointers();
             return 0;
         }
         Sleep(100);
@@ -372,7 +409,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v7 (Find FlightDrawString Callers) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v8 (Find FlightDrawChar Function Pointers & FlightDrawString) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
