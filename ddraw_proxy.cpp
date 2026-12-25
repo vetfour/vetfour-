@@ -31,6 +31,7 @@ static FARPROC g_fn_DDInternalUnlock       = NULL;
 static FARPROC g_fn_ReleaseDDThreadLock    = NULL;
 
 #define ADDR_DRAW_STRING   0x004B1CA0u
+#define ADDR_DRAW_FMT      0x004B1F00u
 #define ADDR_TEXT_COLOR    0x00665B40u  // short
 #define ADDR_CURSOR_X      0x00665B44u  // short
 #define ADDR_CUR_FONT_PTR  0x00665B48u  // void*
@@ -364,6 +365,84 @@ static void ScanFlightFontXrefs() {
     LogMsg("[DONE] Flight font xref scan complete.\n");
 }
 
+
+// ---- Formatted (wrapped/colored) LFD text renderer, e.g. mission briefing paragraphs ----
+typedef void (__cdecl *DrawFmtFn)(const char* s);
+static DrawFmtFn g_origDrawFmt = NULL;
+static uint8_t g_trampFmt[32];
+static FILE* g_fmtLog = NULL;
+static std::unordered_map<std::string,int> g_seenFmt;
+
+static std::wstring StripBrackets(const std::wstring& w) {
+    std::wstring out;
+    out.reserve(w.size());
+    for (size_t i = 0; i < w.size(); ++i) {
+        if (w[i] == L'[' || w[i] == L']') continue;
+        out.push_back(w[i]);
+    }
+    return out;
+}
+
+static void __cdecl Hooked_DrawFormatted(const char* s) {
+    if (!s || !*s) { g_origDrawFmt(s); return; }
+
+    if (g_fmtLog && g_seenFmt.size() < 500) {
+        std::string k(s);
+        if (g_seenFmt.find(k) == g_seenFmt.end()) {
+            g_seenFmt[k] = 1;
+            std::string out;
+            for (size_t i = 0; i < k.size(); ++i) {
+                unsigned char c = (unsigned char)k[i];
+                if (c >= 0x20 && c < 0x7F) out.push_back((char)c);
+                else { char buf[8]; sprintf_s(buf, "\\x%02X", c); out += buf; }
+            }
+            fprintf(g_fmtLog, "%s\n", out.c_str());
+            fflush(g_fmtLog);
+        }
+    }
+
+    const std::wstring* ko = LookupDict(s);
+    if (ko) {
+        std::wstring disp = StripBrackets(*ko);
+        RenderWideToFramebuffer(disp.c_str());
+        return;
+    }
+    if (HasNonAscii(s)) {
+        std::wstring ws = Utf8ToWide(s);
+        if (!ws.empty()) { std::wstring d = StripBrackets(ws); RenderWideToFramebuffer(d.c_str()); return; }
+    }
+    LogUnmatched(s);
+    g_origDrawFmt(s);
+}
+
+static void InstallFmtHook() {
+    uint8_t* target = (uint8_t*)ADDR_DRAW_FMT;
+    static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
+    if (memcmp(target, kExpected, 7) != 0) {
+        LogMsg("[ERR] Unexpected prologue at DrawFormatted (0x%08X)\n", ADDR_DRAW_FMT);
+        return;
+    }
+    DWORD oldProt = 0;
+    VirtualProtect(g_trampFmt, sizeof(g_trampFmt), PAGE_EXECUTE_READWRITE, &oldProt);
+    memcpy(g_trampFmt, target, 7);
+    g_trampFmt[7] = 0xE9;
+    int32_t backRel = (int32_t)((target + 7) - (g_trampFmt + 12));
+    memcpy(g_trampFmt + 8, &backRel, 4);
+    g_origDrawFmt = (DrawFmtFn)(void*)g_trampFmt;
+
+    VirtualProtect(target, 7, PAGE_EXECUTE_READWRITE, &oldProt);
+    target[0] = 0xE9;
+    int32_t hookRel = (int32_t)((uint8_t*)Hooked_DrawFormatted - (target + 5));
+    memcpy(target + 1, &hookRel, 4);
+    target[5] = 0x90;
+    target[6] = 0x90;
+    VirtualProtect(target, 7, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, 7);
+
+    fopen_s(&g_fmtLog, "tie95_fmt_strings.txt", "w");
+    LogMsg("[OK] Installed formatted briefing text hook on 0x%08X!\n", ADDR_DRAW_FMT);
+}
+
 static void InstallHook() {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -399,6 +478,7 @@ static DWORD WINAPI InitThread(LPVOID) {
         if (memcmp(target, kExpected, 7) == 0) {
             LoadDictionary();
             InstallHook();
+            InstallFmtHook();
             InstallFlightMeasureHook();
             return 0;
         }
@@ -423,7 +503,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v10 (Font Scale Fix + Dict Tail Match + Unmatched Log + Flight Caller Log) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v11 (+ Formatted Briefing Text Hook 0x004B1F00) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
