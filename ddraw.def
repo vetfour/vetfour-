@@ -1,0 +1,10 @@
+LIBRARY ddraw
+EXPORTS
+    DirectDrawCreate=Proxy_DirectDrawCreate              @1
+    DirectDrawCreateEx=Proxy_DirectDrawCreateEx          @2
+    DirectDrawEnumerateA=Proxy_DirectDrawEnumerateA      @3
+    AcquireDDThreadLock=Proxy_AcquireDDThreadLock        @4
+    D3DParseUnknownCommand=Proxy_D3DParseUnknownCommand  @5
+    DDInternalLock=Proxy_DDInternalLock                  @6
+    DDInternalUnlock=Proxy_DDInternalUnlock              @7
+    ReleaseDDThreadLock=Proxy_ReleaseDDThreadLock        @8
