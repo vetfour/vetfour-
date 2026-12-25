@@ -60,6 +60,9 @@ static void LogMsg(const char* fmt, ...) {
     fflush(g_log);
 }
 
+static CRITICAL_SECTION g_origCS;
+static bool g_origCSInit = false;
+
 static bool LoadOriginalDDraw() {
     if (g_orig) return true;
     char path[MAX_PATH] = {0};
@@ -78,6 +81,13 @@ static bool LoadOriginalDDraw() {
     g_fn_DDInternalUnlock       = GetProcAddress(g_orig, "DDInternalUnlock");
     g_fn_ReleaseDDThreadLock    = GetProcAddress(g_orig, "ReleaseDDThreadLock");
     return true;
+}
+
+static void EnsureOrig() {
+    if (g_orig) return;
+    if (g_origCSInit) EnterCriticalSection(&g_origCS);
+    if (!g_orig) LoadOriginalDDraw();
+    if (g_origCSInit) LeaveCriticalSection(&g_origCS);
 }
 
 static std::string TrimCRLF(const std::string& s) {
@@ -188,7 +198,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     uint8_t color   = (uint8_t)(*(short*)ADDR_TEXT_COLOR);
     uint8_t* font   = *(uint8_t**)ADDR_CUR_FONT_PTR;
 
-    if (!screen || pitch <= 0 || !ws || !*ws) return;
+    if (!screen || pitch <= 0 || pitch > 2048 || curY < -64 || curY >= 480 || !ws || !*ws) return;
 
     int rawH = 14;
     if (font) {
@@ -505,24 +515,25 @@ static DWORD WINAPI InitThread(LPVOID) {
 }
 
 extern "C" {
-    __declspec(naked) void __stdcall Proxy_DirectDrawCreate()       { __asm { jmp g_fn_DirectDrawCreate } }
-    __declspec(naked) void __stdcall Proxy_DirectDrawCreateEx()     { __asm { jmp g_fn_DirectDrawCreateEx } }
-    __declspec(naked) void __stdcall Proxy_DirectDrawEnumerateA()   { __asm { jmp g_fn_DirectDrawEnumerateA } }
-    __declspec(naked) void __stdcall Proxy_AcquireDDThreadLock()    { __asm { jmp g_fn_AcquireDDThreadLock } }
-    __declspec(naked) void __stdcall Proxy_D3DParseUnknownCommand() { __asm { jmp g_fn_D3DParseUnknownCommand } }
-    __declspec(naked) void __stdcall Proxy_DDInternalLock()         { __asm { jmp g_fn_DDInternalLock } }
-    __declspec(naked) void __stdcall Proxy_DDInternalUnlock()       { __asm { jmp g_fn_DDInternalUnlock } }
-    __declspec(naked) void __stdcall Proxy_ReleaseDDThreadLock()    { __asm { jmp g_fn_ReleaseDDThreadLock } }
+    __declspec(naked) void __stdcall Proxy_DirectDrawCreate() { __asm { pushfd } __asm { pushad } __asm { call EnsureOrig } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectDrawCreate } }
+    __declspec(naked) void __stdcall Proxy_DirectDrawCreateEx() { __asm { pushfd } __asm { pushad } __asm { call EnsureOrig } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectDrawCreateEx } }
+    __declspec(naked) void __stdcall Proxy_DirectDrawEnumerateA() { __asm { pushfd } __asm { pushad } __asm { call EnsureOrig } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectDrawEnumerateA } }
+    __declspec(naked) void __stdcall Proxy_AcquireDDThreadLock() { __asm { pushfd } __asm { pushad } __asm { call EnsureOrig } __asm { popad } __asm { popfd } __asm { jmp g_fn_AcquireDDThreadLock } }
+    __declspec(naked) void __stdcall Proxy_D3DParseUnknownCommand() { __asm { pushfd } __asm { pushad } __asm { call EnsureOrig } __asm { popad } __asm { popfd } __asm { jmp g_fn_D3DParseUnknownCommand } }
+    __declspec(naked) void __stdcall Proxy_DDInternalLock() { __asm { pushfd } __asm { pushad } __asm { call EnsureOrig } __asm { popad } __asm { popfd } __asm { jmp g_fn_DDInternalLock } }
+    __declspec(naked) void __stdcall Proxy_DDInternalUnlock() { __asm { pushfd } __asm { pushad } __asm { call EnsureOrig } __asm { popad } __asm { popfd } __asm { jmp g_fn_DDInternalUnlock } }
+    __declspec(naked) void __stdcall Proxy_ReleaseDDThreadLock() { __asm { pushfd } __asm { pushad } __asm { call EnsureOrig } __asm { popad } __asm { popfd } __asm { jmp g_fn_ReleaseDDThreadLock } }
 }
 
 BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
-        if (LoadOriginalDDraw()) {
-            CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
-        }
+        LogMsg("=== TIE95 Korean TTF Hook v16 (Safe: lazy LoadOriginalDDraw + bounds check) ===\n");
+        InitializeCriticalSection(&g_origCS);
+        g_origCSInit = true;
+        LogMsg("[INFO] v16 lazy LoadOriginalDDraw outside DllMain\n");
+        CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
         if (g_log) { fclose(g_log); g_log = NULL; }
