@@ -18,17 +18,16 @@
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
 
-static HMODULE g_ver = NULL;
+static HMODULE g_ds = NULL;
 static FILE* g_log = NULL;
 
-static FARPROC g_fn_GetFileVersionInfoA     = NULL;
-static FARPROC g_fn_GetFileVersionInfoSizeA = NULL;
-static FARPROC g_fn_VerQueryValueA          = NULL;
-static FARPROC g_fn_GetFileVersionInfoW     = NULL;
-static FARPROC g_fn_GetFileVersionInfoSizeW = NULL;
-static FARPROC g_fn_VerQueryValueW          = NULL;
-static FARPROC g_fn_VerLanguageNameA        = NULL;
-static FARPROC g_fn_VerLanguageNameW        = NULL;
+static FARPROC g_fn_DirectSoundCreate          = NULL;
+static FARPROC g_fn_DirectSoundEnumerateA      = NULL;
+static FARPROC g_fn_DirectSoundEnumerateW      = NULL;
+static FARPROC g_fn_DirectSoundCreate8         = NULL;
+static FARPROC g_fn_DirectSoundCaptureCreate   = NULL;
+static FARPROC g_fn_DirectSoundCaptureEnumA    = NULL;
+static FARPROC g_fn_DirectSoundCaptureEnumW    = NULL;
 
 #define ADDR_DRAW_STRING   0x004B1CA0u
 #define ADDR_DRAW_FMT      0x004B1F00u
@@ -60,32 +59,31 @@ static void LogMsg(const char* fmt, ...) {
     fflush(g_log);
 }
 
-static CRITICAL_SECTION g_verCS;
-static bool g_verCSInit = false;
+static CRITICAL_SECTION g_dsCS;
+static bool g_dsCSInit = false;
 
-static bool LoadSystemVersionDll() {
-    if (g_ver) return true;
+static bool LoadSystemDSound() {
+    if (g_ds) return true;
     char path[MAX_PATH] = {0};
     GetSystemDirectoryA(path, MAX_PATH);
-    strcat_s(path, "\\version.dll");
-    g_ver = LoadLibraryA(path);
-    if (!g_ver) return false;
-    g_fn_GetFileVersionInfoA     = GetProcAddress(g_ver, "GetFileVersionInfoA");
-    g_fn_GetFileVersionInfoSizeA = GetProcAddress(g_ver, "GetFileVersionInfoSizeA");
-    g_fn_VerQueryValueA          = GetProcAddress(g_ver, "VerQueryValueA");
-    g_fn_GetFileVersionInfoW     = GetProcAddress(g_ver, "GetFileVersionInfoW");
-    g_fn_GetFileVersionInfoSizeW = GetProcAddress(g_ver, "GetFileVersionInfoSizeW");
-    g_fn_VerQueryValueW          = GetProcAddress(g_ver, "VerQueryValueW");
-    g_fn_VerLanguageNameA        = GetProcAddress(g_ver, "VerLanguageNameA");
-    g_fn_VerLanguageNameW        = GetProcAddress(g_ver, "VerLanguageNameW");
+    strcat_s(path, "\\dsound.dll");
+    g_ds = LoadLibraryA(path);
+    if (!g_ds) return false;
+    g_fn_DirectSoundCreate        = GetProcAddress(g_ds, "DirectSoundCreate");
+    g_fn_DirectSoundEnumerateA    = GetProcAddress(g_ds, "DirectSoundEnumerateA");
+    g_fn_DirectSoundEnumerateW    = GetProcAddress(g_ds, "DirectSoundEnumerateW");
+    g_fn_DirectSoundCreate8       = GetProcAddress(g_ds, "DirectSoundCreate8");
+    g_fn_DirectSoundCaptureCreate = GetProcAddress(g_ds, "DirectSoundCaptureCreate");
+    g_fn_DirectSoundCaptureEnumA  = GetProcAddress(g_ds, "DirectSoundCaptureEnumerateA");
+    g_fn_DirectSoundCaptureEnumW  = GetProcAddress(g_ds, "DirectSoundCaptureEnumerateW");
     return true;
 }
 
-static void EnsureVer() {
-    if (g_ver) return;
-    if (g_verCSInit) EnterCriticalSection(&g_verCS);
-    if (!g_ver) LoadSystemVersionDll();
-    if (g_verCSInit) LeaveCriticalSection(&g_verCS);
+static void EnsureDS() {
+    if (g_ds) return;
+    if (g_dsCSInit) EnterCriticalSection(&g_dsCS);
+    if (!g_ds) LoadSystemDSound();
+    if (g_dsCSInit) LeaveCriticalSection(&g_dsCS);
 }
 
 static std::string TrimCRLF(const std::string& s) {
@@ -196,7 +194,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     uint8_t color   = (uint8_t)(*(short*)ADDR_TEXT_COLOR);
     uint8_t* font   = *(uint8_t**)ADDR_CUR_FONT_PTR;
 
-    if (!screen || pitch <= 0 || !ws || !*ws) return;
+    if (!screen || pitch <= 0 || pitch > 2048 || curY < -64 || curY >= 480 || !ws || !*ws) return;
 
     int rawH = 14;
     if (font) {
@@ -513,14 +511,13 @@ static DWORD WINAPI InitThread(LPVOID) {
 }
 
 extern "C" {
-    __declspec(naked) void __stdcall Proxy_GetFileVersionInfoA() { __asm { pushfd } __asm { pushad } __asm { call EnsureVer } __asm { popad } __asm { popfd } __asm { jmp g_fn_GetFileVersionInfoA } }
-    __declspec(naked) void __stdcall Proxy_GetFileVersionInfoSizeA() { __asm { pushfd } __asm { pushad } __asm { call EnsureVer } __asm { popad } __asm { popfd } __asm { jmp g_fn_GetFileVersionInfoSizeA } }
-    __declspec(naked) void __stdcall Proxy_VerQueryValueA() { __asm { pushfd } __asm { pushad } __asm { call EnsureVer } __asm { popad } __asm { popfd } __asm { jmp g_fn_VerQueryValueA } }
-    __declspec(naked) void __stdcall Proxy_GetFileVersionInfoW() { __asm { pushfd } __asm { pushad } __asm { call EnsureVer } __asm { popad } __asm { popfd } __asm { jmp g_fn_GetFileVersionInfoW } }
-    __declspec(naked) void __stdcall Proxy_GetFileVersionInfoSizeW() { __asm { pushfd } __asm { pushad } __asm { call EnsureVer } __asm { popad } __asm { popfd } __asm { jmp g_fn_GetFileVersionInfoSizeW } }
-    __declspec(naked) void __stdcall Proxy_VerQueryValueW() { __asm { pushfd } __asm { pushad } __asm { call EnsureVer } __asm { popad } __asm { popfd } __asm { jmp g_fn_VerQueryValueW } }
-    __declspec(naked) void __stdcall Proxy_VerLanguageNameA() { __asm { pushfd } __asm { pushad } __asm { call EnsureVer } __asm { popad } __asm { popfd } __asm { jmp g_fn_VerLanguageNameA } }
-    __declspec(naked) void __stdcall Proxy_VerLanguageNameW() { __asm { pushfd } __asm { pushad } __asm { call EnsureVer } __asm { popad } __asm { popfd } __asm { jmp g_fn_VerLanguageNameW } }
+    __declspec(naked) void __stdcall Proxy_DirectSoundCreate() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundCreate } }
+    __declspec(naked) void __stdcall Proxy_DirectSoundEnumerateA() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundEnumerateA } }
+    __declspec(naked) void __stdcall Proxy_DirectSoundEnumerateW() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundEnumerateW } }
+    __declspec(naked) void __stdcall Proxy_DirectSoundCreate8() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundCreate8 } }
+    __declspec(naked) void __stdcall Proxy_DirectSoundCaptureCreate() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundCaptureCreate } }
+    __declspec(naked) void __stdcall Proxy_DirectSoundCaptureEnumA() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundCaptureEnumA } }
+    __declspec(naked) void __stdcall Proxy_DirectSoundCaptureEnumW() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundCaptureEnumW } }
 }
 
 BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
@@ -528,9 +525,9 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
-        InitializeCriticalSection(&g_verCS);
-        g_verCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v18 (version.dll proxy -> xwa_ddraw_d3d11 untouched!) ===\n");
+        InitializeCriticalSection(&g_dsCS);
+        g_dsCSInit = true;
+        LogMsg("=== TIE95 Korean TTF Hook v19 (dsound.dll proxy + untouched xwa_ddraw_d3d11!) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
