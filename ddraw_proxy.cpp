@@ -242,6 +242,24 @@ static void __cdecl Hooked_DrawString(const char* s) {
     g_origDrawString(s);
 }
 
+static void DumpFlightEngine() {
+    // Dump 0x00479400..0x00479900 (2 sites), 0x0047B200..0x0047B850 (2 sites), 0x00489480..0x00489580 (measure)
+    struct { const char* file; uint32_t va; size_t sz; } dumps[] = {
+        {"tie95_flight_a.bin", 0x00479400u, 0x0500u},
+        {"tie95_flight_b.bin", 0x0047B200u, 0x0650u},
+        {"tie95_flight_c.bin", 0x00489480u, 0x0100u},
+    };
+    for (int i = 0; i < 3; ++i) {
+        FILE* f = NULL;
+        fopen_s(&f, dumps[i].file, "wb");
+        if (f) {
+            fwrite((const void*)dumps[i].va, 1, dumps[i].sz, f);
+            fclose(f);
+            LogMsg("[OK] Dumped %s (0x%08X, %u bytes)\n", dumps[i].file, dumps[i].va, (unsigned)dumps[i].sz);
+        }
+    }
+}
+
 static void ScanFlightFontXrefs() {
     uint8_t* textStart = (uint8_t*)0x00401000u;
     size_t textSize = 0x000DA860u;
@@ -303,7 +321,7 @@ static DWORD WINAPI InitThread(LPVOID) {
         if (memcmp(target, kExpected, 7) == 0) {
             LoadDictionary();
             InstallHook();
-            ScanFlightFontXrefs();
+            DumpFlightEngine();
             return 0;
         }
         Sleep(100);
@@ -327,7 +345,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v5 (External Dict + Active Flight Font Xref Probe) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v6 (External Dict + Flight Text Engine Dump) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
