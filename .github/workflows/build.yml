@@ -16,7 +16,7 @@ jobs:
           arch: x86
       - name: Compile 32-bit ddraw.dll proxy
         run: |
-          cl /nologo /LD /O2 /MT ddraw_proxy.cpp /link /DEF:ddraw.def /OUT:ddraw.dll
+          cl /nologo /LD /O2 /MT /utf-8 ddraw_proxy.cpp /link /DEF:ddraw.def /OUT:ddraw.dll
       - name: Upload ddraw.dll artifact
         uses: actions/upload-artifact@v4
         with:
