@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <string>
 #include <unordered_map>
+#include <intrin.h>
 
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
@@ -124,6 +125,38 @@ static void LoadDictionary() {
     LogMsg("[OK] Loaded %d entries from korean_dict.tsv\n", count);
 }
 
+
+static const std::wstring* LookupDict(const char* s) {
+    auto it = g_dict.find(std::string(s));
+    if (it != g_dict.end()) return &it->second;
+    size_t n = strlen(s);
+    for (size_t cut = 1; cut <= 3 && cut < n; ++cut) {
+        std::string t(s, n - cut);
+        auto jt = g_dict.find(t);
+        if (jt != g_dict.end()) return &jt->second;
+    }
+    return NULL;
+}
+
+static FILE* g_unmatchedLog = NULL;
+static std::unordered_map<std::string,int> g_seenUnmatched;
+
+static void LogUnmatched(const char* s) {
+    if (!g_unmatchedLog || g_seenUnmatched.size() >= 800) return;
+    std::string k(s);
+    if (k.size() < 2 || k.size() > 300) return;
+    if (g_seenUnmatched.find(k) != g_seenUnmatched.end()) return;
+    g_seenUnmatched[k] = 1;
+    std::string out;
+    for (size_t i = 0; i < k.size(); ++i) {
+        unsigned char c = (unsigned char)k[i];
+        if (c >= 0x20 && c < 0x7F) out.push_back((char)c);
+        else { char buf[8]; sprintf_s(buf, "\\x%02X", c); out += buf; }
+    }
+    fprintf(g_unmatchedLog, "%s\n", out.c_str());
+    fflush(g_unmatchedLog);
+}
+
 static HFONT GetKoreanFont(int pxHeight) {
     if (pxHeight < 8) pxHeight = 8;
     if (pxHeight > 36) pxHeight = 36;
@@ -156,13 +189,23 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
 
     if (!screen || pitch <= 0 || !ws || !*ws) return;
 
-    int fontH = 14;
+    int rawH = 14;
     if (font) {
         int h = *(short*)(font + 0x0E);
-        if (h >= 8 && h <= 36) fontH = h;
+        if (h > 0) rawH = h;
+    }
+    int fontH = rawH;
+    if (fontH < 8) fontH = 8;
+    if (fontH > 22) fontH = 22;   // LFD font heights are 6/8/12/19/20
+    int drawPx = (int)(fontH * 0.82 + 0.5);
+    if (drawPx < 7) drawPx = 7;
+    static int g_sizeLogs = 0;
+    if (g_sizeLogs < 24) {
+        ++g_sizeLogs;
+        LogMsg("[FONT] raw=%d clamped=%d draw=%d\n", rawH, fontH, drawPx);
     }
 
-    HFONT hf = GetKoreanFont(fontH);
+    HFONT hf = GetKoreanFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
 
     SIZE sz = {0, 0};
@@ -222,10 +265,10 @@ static void __cdecl Hooked_DrawString(const char* s) {
         return;
     }
 
-    // 1) Look up exact line in external korean_dict.tsv
-    auto it = g_dict.find(s);
-    if (it != g_dict.end()) {
-        RenderWideToFramebuffer(it->second.c_str());
+    // 1) Look up in external korean_dict.tsv (exact, then ignoring 1-3 trailing control chars)
+    const std::wstring* ko = LookupDict(s);
+    if (ko) {
+        RenderWideToFramebuffer(ko->c_str());
         return;
     }
 
@@ -238,7 +281,8 @@ static void __cdecl Hooked_DrawString(const char* s) {
         }
     }
 
-    // 3) Original ASCII rendering
+    // 3) Record unmatched strings for dictionary expansion, then original ASCII rendering
+    LogUnmatched(s);
     g_origDrawString(s);
 }
 
@@ -256,7 +300,8 @@ static short __cdecl Hooked_FlightMeasure(const char* s) {
         std::string key(s);
         if (key.size() >= 2 && key.size() <= 200 && g_seenFlight.find(key) == g_seenFlight.end()) {
             g_seenFlight[key] = 1;
-            fprintf(g_flightLog, "%s\n", key.c_str());
+            void* ra = _ReturnAddress();
+            fprintf(g_flightLog, "[RA=0x%08X] %s\n", (unsigned int)(uintptr_t)ra, key.c_str());
             fflush(g_flightLog);
         }
     }
@@ -271,6 +316,7 @@ static void InstallFlightMeasureHook() {
         return;
     }
     fopen_s(&g_flightLog, "tie95_flight_strings.txt", "a");
+    fopen_s(&g_unmatchedLog, "tie95_unmatched_drawstring.txt", "w");
 
     DWORD oldProt = 0;
     VirtualProtect(g_trampMeasure, sizeof(g_trampMeasure), PAGE_EXECUTE_READWRITE, &oldProt);
@@ -377,7 +423,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v9 (External Dict + Live In-Flight String Capture) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v10 (Font Scale Fix + Dict Tail Match + Unmatched Log + Flight Caller Log) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
