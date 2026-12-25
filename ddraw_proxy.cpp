@@ -1,6 +1,9 @@
-// TIE95 (1998 remastered) Route A v3 — REAL Korean TTF Hook (Malgun Gothic / GDI)
-// Hooks LFD DrawString (0x004B1CA0) after SteamStub decrypts .text.
-// Renders UTF-8 Korean (and built-in menu test phrases) directly onto the 8-bit framebuffer.
+// TIE95 (1998 remastered) Route A v4 — External Dictionary (korean_dict.tsv) + Flight Font Probe
+// 1) Hooks LFD DrawString (0x004B1CA0) -> crisp Malgun Gothic Korean TTF directly on 8-bit framebuffer.
+// 2) Loads UTF-8 translations from "korean_dict.tsv" (format: EN<TAB>KO) so NO rebuild is ever needed
+//    when adding/editing battle stories, briefings, or menus!
+// 3) Logs live xrefs to TINY64.FNT (0x005918F8) & MICRO64.FNT (0x005A26AC) into tie95_korean_log.txt
+//    so we can hook in-flight radio messages/commands next.
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -8,6 +11,8 @@
 #include <stdarg.h>
 #include <string.h>
 #include <stdint.h>
+#include <string>
+#include <unordered_map>
 
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
@@ -24,7 +29,6 @@ static FARPROC g_fn_DDInternalLock         = NULL;
 static FARPROC g_fn_DDInternalUnlock       = NULL;
 static FARPROC g_fn_ReleaseDDThreadLock    = NULL;
 
-// Verified runtime addresses from tie95_korean_log.txt & tie95_font_engine.bin
 #define ADDR_DRAW_STRING   0x004B1CA0u
 #define ADDR_TEXT_COLOR    0x00665B40u  // short
 #define ADDR_CURSOR_X      0x00665B44u  // short
@@ -33,12 +37,17 @@ static FARPROC g_fn_ReleaseDDThreadLock    = NULL;
 #define ADDR_SCREEN_PITCH  0x006B0DD2u  // short
 #define ADDR_SCREEN_BUF    0x006B0DE0u  // uint8_t*
 
+#define PTR_TINY_FNT       0x005918F8u
+#define PTR_MICRO_FNT      0x005A26ACu
+
 typedef void (__cdecl *DrawStringFn)(const char* s);
 static DrawStringFn g_origDrawString = NULL;
 static uint8_t g_trampoline[32];
 
 static HDC g_memDC = NULL;
 static HFONT g_fonts[40] = {0};
+static std::unordered_map<std::string, std::wstring> g_dict;
+static std::unordered_map<std::string, int> g_seenBriefing;
 
 static void LogMsg(const char* fmt, ...) {
     if (!g_log) return;
@@ -69,12 +78,56 @@ static bool LoadOriginalDDraw() {
     return true;
 }
 
+static std::string TrimCRLF(const std::string& s) {
+    size_t b = 0, e = s.size();
+    while (e > b && (s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
+    return s.substr(b, e - b);
+}
+
+static std::wstring Utf8ToWide(const std::string& utf8) {
+    if (utf8.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), NULL, 0);
+    if (n <= 0) return L"";
+    std::wstring w(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), &w[0], n);
+    return w;
+}
+
+static void LoadDictionary() {
+    FILE* f = NULL;
+    fopen_s(&f, "korean_dict.tsv", "rb");
+    if (!f) {
+        LogMsg("[INFO] No korean_dict.tsv found (running without external dict)\n");
+        return;
+    }
+    char line[2048];
+    int count = 0;
+    bool first = true;
+    while (fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        if (first && s.size() >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF) {
+            s = s.substr(3); // Strip UTF-8 BOM
+        }
+        first = false;
+        s = TrimCRLF(s);
+        if (s.empty() || s[0] == '#') continue;
+        size_t tab = s.find('\t');
+        if (tab == std::string::npos) continue;
+        std::string en = s.substr(0, tab);
+        std::string ko = s.substr(tab + 1);
+        if (!en.empty() && !ko.empty()) {
+            g_dict[en] = Utf8ToWide(ko);
+            ++count;
+        }
+    }
+    fclose(f);
+    LogMsg("[OK] Loaded %d entries from korean_dict.tsv\n", count);
+}
+
 static HFONT GetKoreanFont(int pxHeight) {
     if (pxHeight < 8) pxHeight = 8;
     if (pxHeight > 36) pxHeight = 36;
-    if (!g_memDC) {
-        g_memDC = CreateCompatibleDC(NULL);
-    }
+    if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
     if (!g_fonts[pxHeight]) {
         g_fonts[pxHeight] = CreateFontW(
             -pxHeight, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
@@ -93,34 +146,6 @@ static bool HasNonAscii(const char* s) {
     return false;
 }
 
-struct DemoMap {
-    const char* en;
-    const wchar_t* ko;
-};
-
-// Built-in instant visual verification on unmodified original TIETEXT0.LFD
-static const DemoMap kDemoMenu[] = {
-    {"New Battle",          L"새 전투 시작"},
-    {"Continue Battle",     L"전투 이어하기"},
-    {"Change Battles",      L"전투 변경"},
-    {"Training Simulator",  L"훈련 시뮬레이터"},
-    {"Combat Chamber",      L"전투 훈련실"},
-    {"Tech Room",           L"기술실"},
-    {"Film Room",           L"영상실"},
-    {"Custom Mission",      L"사용자 미션"},
-    {"Register",            L"파일럿 등록"},
-    {"Quit to Windows",     L"윈도우로 종료"},
-    {"Delete Pilot",        L"파일럿 삭제"},
-    {"Modify Pilot",        L"파일럿 수정"},
-    {"Next Page",           L"다음 페이지"},
-    {"Cancel",              L"취소"},
-    {"OK",                  L"확인"},
-    {"Easy",                L"쉬움"},
-    {"Medium",              L"보통"},
-    {"Hard",                L"어려움"},
-    {"AFTERMATH OF HOTH",   L"호스 전투의 여파"},
-};
-
 static void RenderWideToFramebuffer(const wchar_t* ws) {
     uint8_t* screen = *(uint8_t**)ADDR_SCREEN_BUF;
     short pitch     = *(short*)ADDR_SCREEN_PITCH;
@@ -129,7 +154,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     uint8_t color   = (uint8_t)(*(short*)ADDR_TEXT_COLOR);
     uint8_t* font   = *(uint8_t**)ADDR_CUR_FONT_PTR;
 
-    if (!screen || pitch <= 0) return;
+    if (!screen || pitch <= 0 || !ws || !*ws) return;
 
     int fontH = 14;
     if (font) {
@@ -153,7 +178,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     BITMAPINFO bmi = {};
     bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth       = bmpW;
-    bmi.bmiHeader.biHeight      = -bmpH; // top-down
+    bmi.bmiHeader.biHeight      = -bmpH;
     bmi.bmiHeader.biPlanes      = 1;
     bmi.bmiHeader.biBitCount    = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -180,9 +205,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
             if (dx < 0 || dx >= pitch) continue;
-            if ((srcRow[x] & 0x00FFFFFFu) != 0) {
-                dstRow[dx] = color;
-            }
+            if ((srcRow[x] & 0x00FFFFFFu) != 0) dstRow[dx] = color;
         }
     }
 
@@ -199,40 +222,61 @@ static void __cdecl Hooked_DrawString(const char* s) {
         return;
     }
 
-    // 1) Built-in demo map for instant Korean TTF verification
-    for (size_t i = 0; i < sizeof(kDemoMenu) / sizeof(kDemoMenu[0]); ++i) {
-        if (strcmp(s, kDemoMenu[i].en) == 0) {
-            RenderWideToFramebuffer(kDemoMenu[i].ko);
-            return;
-        }
+    // 1) Look up exact line in external korean_dict.tsv
+    auto it = g_dict.find(s);
+    if (it != g_dict.end()) {
+        RenderWideToFramebuffer(it->second.c_str());
+        return;
     }
 
-    // 2) Any UTF-8 Korean string from patched LFD / STRINGS / TIE files
+    // 2) Direct UTF-8 Korean fallback
     if (HasNonAscii(s)) {
-        wchar_t wbuf[512];
-        int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, wbuf, 512);
-        if (n > 1) {
-            RenderWideToFramebuffer(wbuf);
+        std::wstring ws = Utf8ToWide(s);
+        if (!ws.empty()) {
+            RenderWideToFramebuffer(ws.c_str());
             return;
         }
     }
 
-    // 3) Original ASCII rendering untouched
+    // 3) Original ASCII rendering
     g_origDrawString(s);
+}
+
+static void ScanFlightFontXrefs() {
+    uint8_t* textStart = (uint8_t*)0x00401000u;
+    size_t textSize = 0x000DA860u;
+    struct { const char* name; uint32_t va; } targets[] = {
+        {"TINY_PTR",  PTR_TINY_FNT},
+        {"MICRO_PTR", PTR_MICRO_FNT},
+    };
+    for (size_t t = 0; t < 2; ++t) {
+        uint32_t needle = targets[t].va;
+        int hits = 0;
+        for (size_t i = 0; i + 4 <= textSize; ++i) {
+            uint32_t val;
+            memcpy(&val, textStart + i, 4);
+            if (val == needle) {
+                uint32_t va = (uint32_t)(uintptr_t)(textStart + i);
+                LogMsg("[FNT_XREF] %-10s (0x%08X) at 0x%08X  bytes:", targets[t].name, needle, va);
+                size_t a = (i >= 12) ? i - 12 : 0;
+                size_t b = (i + 24 <= textSize) ? i + 24 : textSize;
+                for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
+                LogMsg("\n");
+                if (++hits >= 16) break;
+            }
+        }
+    }
+    LogMsg("[DONE] Flight font xref scan complete.\n");
 }
 
 static void InstallHook() {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
-    // Expected prologue: 83 EC 34 53 55 56 57 (7 bytes, exact, no relocations)
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
     if (memcmp(target, kExpected, 7) != 0) {
-        LogMsg("[ERR] Unexpected prologue at 0x%08X: %02X %02X %02X %02X %02X %02X %02X\n",
-               ADDR_DRAW_STRING, target[0], target[1], target[2], target[3],
-               target[4], target[5], target[6]);
+        LogMsg("[ERR] Unexpected prologue at 0x%08X\n", ADDR_DRAW_STRING);
         return;
     }
 
-    // Prepare RWX trampoline: 7 original bytes + JMP (target+7)
     DWORD oldProt = 0;
     VirtualProtect(g_trampoline, sizeof(g_trampoline), PAGE_EXECUTE_READWRITE, &oldProt);
     memcpy(g_trampoline, target, 7);
@@ -241,7 +285,6 @@ static void InstallHook() {
     memcpy(g_trampoline + 8, &backRel, 4);
     g_origDrawString = (DrawStringFn)(void*)g_trampoline;
 
-    // Patch target: JMP Hooked_DrawString + 2 NOPs
     VirtualProtect(target, 7, PAGE_EXECUTE_READWRITE, &oldProt);
     target[0] = 0xE9;
     int32_t hookRel = (int32_t)((uint8_t*)Hooked_DrawString - (target + 5));
@@ -254,18 +297,20 @@ static void InstallHook() {
     LogMsg("[OK] Installed Korean TTF hook on DrawString (0x%08X)!\n", ADDR_DRAW_STRING);
 }
 
-   static DWORD WINAPI InitThread(LPVOID) {
-       uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
-       static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
-       for (int i = 0; i < 100; ++i) {
-           if (memcmp(target, kExpected, 7) == 0) {
-               InstallHook();
-               return 0;
-           }
-           Sleep(100);
-       }
-       InstallHook();
-       return 0;
+static DWORD WINAPI InitThread(LPVOID) {
+    uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
+    static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
+    for (int i = 0; i < 100; ++i) {
+        if (memcmp(target, kExpected, 7) == 0) {
+            LoadDictionary();
+            InstallHook();
+            ScanFlightFontXrefs();
+            return 0;
+        }
+        Sleep(100);
+    }
+    LogMsg("[ERR] Timeout waiting for SteamStub decrypt\n");
+    return 0;
 }
 
 extern "C" {
@@ -283,7 +328,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v3 ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v4 (External Dict + Flight Probe) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
