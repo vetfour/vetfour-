@@ -367,7 +367,7 @@ static void ScanFlightFontXrefs() {
 
 
 // ---- Formatted (wrapped/colored) LFD text renderer, e.g. mission briefing paragraphs ----
-typedef void (__cdecl *DrawFmtFn)(const char* s);
+typedef int (__cdecl *DrawFmtFn)(const char* s);
 static DrawFmtFn g_origDrawFmt = NULL;
 static uint8_t g_trampFmt[32];
 static FILE* g_fmtLog = NULL;
@@ -383,8 +383,20 @@ static std::wstring StripBrackets(const std::wstring& w) {
     return out;
 }
 
-static void __cdecl Hooked_DrawFormatted(const char* s) {
-    if (!s || !*s) { g_origDrawFmt(s); return; }
+// Game's highlight tags are control bytes: 0x02 opens a highlight, 0x01 closes it.
+// Normalize them to [ ] so the same dictionary lines can be reused.
+static std::string NormalizeFmtTags(const char* s) {
+    std::string out(s);
+    for (size_t i = 0; i < out.size(); ++i) {
+        unsigned char c = (unsigned char)out[i];
+        if (c == 0x02) out[i] = '[';
+        else if (c == 0x01) out[i] = ']';
+    }
+    return out;
+}
+
+static int __cdecl Hooked_DrawFormatted(const char* s) {
+    if (!s || !*s) return g_origDrawFmt(s);
 
     if (g_fmtLog && g_seenFmt.size() < 500) {
         std::string k(s);
@@ -401,18 +413,19 @@ static void __cdecl Hooked_DrawFormatted(const char* s) {
         }
     }
 
-    const std::wstring* ko = LookupDict(s);
+    std::string norm = NormalizeFmtTags(s);
+    const std::wstring* ko = LookupDict(norm.c_str());
     if (ko) {
         std::wstring disp = StripBrackets(*ko);
         RenderWideToFramebuffer(disp.c_str());
-        return;
+        return 0;
     }
     if (HasNonAscii(s)) {
         std::wstring ws = Utf8ToWide(s);
-        if (!ws.empty()) { std::wstring d = StripBrackets(ws); RenderWideToFramebuffer(d.c_str()); return; }
+        if (!ws.empty()) { std::wstring d = StripBrackets(ws); RenderWideToFramebuffer(d.c_str()); return 0; }
     }
     LogUnmatched(s);
-    g_origDrawFmt(s);
+    return g_origDrawFmt(s);
 }
 
 static void InstallFmtHook() {
@@ -503,7 +516,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v11 (+ Formatted Briefing Text Hook 0x004B1F00) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v12 (Formatted Text: transparent return + \x02/\x01 -> [ ] normalize) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
