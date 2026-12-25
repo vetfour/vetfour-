@@ -254,10 +254,18 @@ static void InstallHook() {
     LogMsg("[OK] Installed Korean TTF hook on DrawString (0x%08X)!\n", ADDR_DRAW_STRING);
 }
 
-static DWORD WINAPI InitThread(LPVOID) {
-    Sleep(1500); // Wait for SteamStub to decrypt .text
-    InstallHook();
-    return 0;
+   static DWORD WINAPI InitThread(LPVOID) {
+       uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
+       static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
+       for (int i = 0; i < 100; ++i) {
+           if (memcmp(target, kExpected, 7) == 0) {
+               InstallHook();
+               return 0;
+           }
+           Sleep(100);
+       }
+       InstallHook();
+       return 0;
 }
 
 extern "C" {
