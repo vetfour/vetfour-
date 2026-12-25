@@ -1,10 +1,9 @@
-LIBRARY version
+LIBRARY dsound
 EXPORTS
-    GetFileVersionInfoA=Proxy_GetFileVersionInfoA         @1
-    GetFileVersionInfoSizeA=Proxy_GetFileVersionInfoSizeA @2
-    VerQueryValueA=Proxy_VerQueryValueA                   @3
-    GetFileVersionInfoW=Proxy_GetFileVersionInfoW         @4
-    GetFileVersionInfoSizeW=Proxy_GetFileVersionInfoSizeW @5
-    VerQueryValueW=Proxy_VerQueryValueW                   @6
-    VerLanguageNameA=Proxy_VerLanguageNameA               @7
-    VerLanguageNameW=Proxy_VerLanguageNameW               @8
+    DirectSoundCreate=Proxy_DirectSoundCreate                   @1
+    DirectSoundEnumerateA=Proxy_DirectSoundEnumerateA           @2
+    DirectSoundEnumerateW=Proxy_DirectSoundEnumerateW           @3
+    DirectSoundCaptureCreate=Proxy_DirectSoundCaptureCreate     @6
+    DirectSoundCaptureEnumerateA=Proxy_DirectSoundCaptureEnumA  @7
+    DirectSoundCaptureEnumerateW=Proxy_DirectSoundCaptureEnumW  @8
+    DirectSoundCreate8=Proxy_DirectSoundCreate8                 @11
