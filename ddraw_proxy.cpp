@@ -242,95 +242,63 @@ static void __cdecl Hooked_DrawString(const char* s) {
     g_origDrawString(s);
 }
 
-static void FindFlightPointers() {
-    uint8_t* textStart = (uint8_t*)0x00401000u;
-    size_t textSize = 0x000DA860u;
-    struct { const char* name; uint32_t va; } funcs[] = {
-        {"FlightDrawChar16_A", 0x00479430u},
-        {"FlightDrawChar16_B", 0x00479710u},
-        {"FlightDrawChar8_A",  0x0047B240u},
-        {"FlightDrawChar8_B",  0x0047B6F0u},
-    };
-    for (int f = 0; f < 4; ++f) {
-        uint32_t needle = funcs[f].va;
-        int hits = 0;
-        for (size_t i = 0; i + 4 <= textSize; ++i) {
-            uint32_t val;
-            memcpy(&val, textStart + i, 4);
-            if (val == needle) {
-                uint32_t va = (uint32_t)(0x00401000u + i);
-                LogMsg("[PTR_REF] %-18s (0x%08X) at 0x%08X  bytes:", funcs[f].name, needle, va);
-                size_t a = (i >= 8) ? i - 8 : 0;
-                size_t b = (i + 16 <= textSize) ? i + 16 : textSize;
-                for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
-                LogMsg("\n");
-                if (++hits >= 12) break;
-            }
+#define ADDR_FLIGHT_MEASURE 0x004894B0u
+#define ADDR_FLIGHT_CENTER  0x0041D6D0u
+
+typedef short (__cdecl *FlightMeasureFn)(const char* s);
+static FlightMeasureFn g_origFlightMeasure = NULL;
+static uint8_t g_trampMeasure[32];
+static FILE* g_flightLog = NULL;
+static std::unordered_map<std::string, int> g_seenFlight;
+
+static short __cdecl Hooked_FlightMeasure(const char* s) {
+    if (s && *s && g_flightLog && g_seenFlight.size() < 2000) {
+        std::string key(s);
+        if (key.size() >= 2 && key.size() <= 200 && g_seenFlight.find(key) == g_seenFlight.end()) {
+            g_seenFlight[key] = 1;
+            fprintf(g_flightLog, "%s\n", key.c_str());
+            fflush(g_flightLog);
         }
     }
-    // Also dump 64 bytes around the first 2 callers of FlightMeasureStr (0x0041D6D8, 0x0042DD48)
-    uint32_t callers[] = {0x0041D6D8u, 0x0042DD48u};
-    for (int c = 0; c < 2; ++c) {
-        LogMsg("[AROUND_MEASURE] 0x%08X:", callers[c]);
-        uint8_t* p = (uint8_t*)(callers[c] - 16);
-        for (int k = 0; k < 48; ++k) LogMsg(" %02X", p[k]);
-        LogMsg("\n");
-    }
-    LogMsg("[DONE] Flight pointer scan complete.\n");
+    return g_origFlightMeasure(s);
 }
 
-static void FindFlightStringCallers() {
-    uint8_t* textStart = (uint8_t*)0x00401000u;
-    size_t textSize = 0x000DA860u;
-    struct { const char* name; uint32_t target; } funcs[] = {
-        {"FlightDrawChar16_A", 0x00479430u},
-        {"FlightDrawChar16_B", 0x00479710u},
-        {"FlightDrawChar8_A",  0x0047B240u},
-        {"FlightMeasureStr",   0x004894B0u},
-    };
-    for (int f = 0; f < 4; ++f) {
-        int hits = 0;
-        for (size_t i = 0; i + 5 <= textSize; ++i) {
-            if (textStart[i] == 0xE8) {
-                int32_t rel;
-                memcpy(&rel, textStart + i + 1, 4);
-                uint32_t caller = (uint32_t)(0x00401000u + i);
-                uint32_t dst = caller + 5 + (uint32_t)rel;
-                if (dst == funcs[f].target) {
-                    LogMsg("[CALL] %-18s called from 0x%08X\n", funcs[f].name, caller);
-                    if (++hits >= 16) break;
-                }
-            }
-        }
+static void InstallFlightMeasureHook() {
+    uint8_t* target = (uint8_t*)ADDR_FLIGHT_MEASURE;
+    static const uint8_t kExp[9] = {0xA0, 0xA0, 0x26, 0x59, 0x00, 0x8B, 0x54, 0x24, 0x04};
+    if (memcmp(target, kExp, 9) != 0) {
+        LogMsg("[ERR] Unexpected prologue at FlightMeasureStr (0x%08X)\n", ADDR_FLIGHT_MEASURE);
+        return;
     }
-    LogMsg("[DONE] Caller scan complete.\n");
-}
+    fopen_s(&g_flightLog, "tie95_flight_strings.txt", "a");
 
-static void DumpFlightEngine() {
-    // Dump 0x00479400..0x00479900 (2 sites), 0x0047B200..0x0047B850 (2 sites), 0x00489480..0x00489580 (measure)
-    struct { const char* file; uint32_t va; size_t sz; } dumps[] = {
-        {"tie95_flight_a.bin", 0x00479400u, 0x0500u},
-        {"tie95_flight_b.bin", 0x0047B200u, 0x0650u},
-        {"tie95_flight_c.bin", 0x00489480u, 0x0100u},
-    };
-    for (int i = 0; i < 3; ++i) {
-        FILE* f = NULL;
-        fopen_s(&f, dumps[i].file, "wb");
-        if (f) {
-            fwrite((const void*)dumps[i].va, 1, dumps[i].sz, f);
-            fclose(f);
-            LogMsg("[OK] Dumped %s (0x%08X, %u bytes)\n", dumps[i].file, dumps[i].va, (unsigned)dumps[i].sz);
-        }
-    }
+    DWORD oldProt = 0;
+    VirtualProtect(g_trampMeasure, sizeof(g_trampMeasure), PAGE_EXECUTE_READWRITE, &oldProt);
+    memcpy(g_trampMeasure, target, 9);
+    g_trampMeasure[9] = 0xE9;
+    int32_t backRel = (int32_t)((target + 9) - (g_trampMeasure + 14));
+    memcpy(g_trampMeasure + 10, &backRel, 4);
+    g_origFlightMeasure = (FlightMeasureFn)(void*)g_trampMeasure;
+
+    VirtualProtect(target, 9, PAGE_EXECUTE_READWRITE, &oldProt);
+    target[0] = 0xE9;
+    int32_t hookRel = (int32_t)((uint8_t*)Hooked_FlightMeasure - (target + 5));
+    memcpy(target + 1, &hookRel, 4);
+    for (int i = 5; i < 9; ++i) target[i] = 0x90;
+    VirtualProtect(target, 9, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, 9);
+
+    LogMsg("[OK] Installed live in-flight string capture on FlightMeasureStr (0x%08X)!\n", ADDR_FLIGHT_MEASURE);
 }
 
 static void ScanFlightFontXrefs() {
     uint8_t* textStart = (uint8_t*)0x00401000u;
     size_t textSize = 0x000DA860u;
     struct { const char* name; uint32_t va; } targets[] = {
-        {"ACTIVE_FNT", 0x00592648u},
+        {"TINY_PTR",  PTR_TINY_FNT},
+        {"MICRO_PTR", PTR_MICRO_FNT},
     };
-    for (size_t t = 0; t < 1; ++t) {
+    for (size_t t = 0; t < 2; ++t) {
         uint32_t needle = targets[t].va;
         int hits = 0;
         for (size_t i = 0; i + 4 <= textSize; ++i) {
@@ -343,7 +311,7 @@ static void ScanFlightFontXrefs() {
                 size_t b = (i + 24 <= textSize) ? i + 24 : textSize;
                 for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
                 LogMsg("\n");
-                if (++hits >= 40) break;
+                if (++hits >= 16) break;
             }
         }
     }
@@ -385,7 +353,7 @@ static DWORD WINAPI InitThread(LPVOID) {
         if (memcmp(target, kExpected, 7) == 0) {
             LoadDictionary();
             InstallHook();
-            FindFlightPointers();
+            InstallFlightMeasureHook();
             return 0;
         }
         Sleep(100);
@@ -409,11 +377,12 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v8 (Find FlightDrawChar Function Pointers & FlightDrawString) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v9 (External Dict + Live In-Flight String Capture) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
     } else if (reason == DLL_PROCESS_DETACH) {
+        if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
         if (g_log) { fclose(g_log); g_log = NULL; }
     }
     return TRUE;
