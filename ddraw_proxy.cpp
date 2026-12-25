@@ -242,6 +242,33 @@ static void __cdecl Hooked_DrawString(const char* s) {
     g_origDrawString(s);
 }
 
+static void FindFlightStringCallers() {
+    uint8_t* textStart = (uint8_t*)0x00401000u;
+    size_t textSize = 0x000DA860u;
+    struct { const char* name; uint32_t target; } funcs[] = {
+        {"FlightDrawChar16_A", 0x00479430u},
+        {"FlightDrawChar16_B", 0x00479710u},
+        {"FlightDrawChar8_A",  0x0047B240u},
+        {"FlightMeasureStr",   0x004894B0u},
+    };
+    for (int f = 0; f < 4; ++f) {
+        int hits = 0;
+        for (size_t i = 0; i + 5 <= textSize; ++i) {
+            if (textStart[i] == 0xE8) {
+                int32_t rel;
+                memcpy(&rel, textStart + i + 1, 4);
+                uint32_t caller = (uint32_t)(0x00401000u + i);
+                uint32_t dst = caller + 5 + (uint32_t)rel;
+                if (dst == funcs[f].target) {
+                    LogMsg("[CALL] %-18s called from 0x%08X\n", funcs[f].name, caller);
+                    if (++hits >= 16) break;
+                }
+            }
+        }
+    }
+    LogMsg("[DONE] Caller scan complete.\n");
+}
+
 static void DumpFlightEngine() {
     // Dump 0x00479400..0x00479900 (2 sites), 0x0047B200..0x0047B850 (2 sites), 0x00489480..0x00489580 (measure)
     struct { const char* file; uint32_t va; size_t sz; } dumps[] = {
@@ -321,7 +348,7 @@ static DWORD WINAPI InitThread(LPVOID) {
         if (memcmp(target, kExpected, 7) == 0) {
             LoadDictionary();
             InstallHook();
-            DumpFlightEngine();
+            FindFlightStringCallers();
             return 0;
         }
         Sleep(100);
@@ -345,7 +372,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v6 (External Dict + Flight Text Engine Dump) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v7 (Find FlightDrawString Callers) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
