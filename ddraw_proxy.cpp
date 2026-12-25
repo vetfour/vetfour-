@@ -493,6 +493,61 @@ static void InstallHook() {
     LogMsg("[OK] Installed Korean TTF hook on DrawString (0x%08X)!\n", ADDR_DRAW_STRING);
 }
 
+
+static void DumpFlightCallersAndDataPtrs() {
+    // 1) Scan .data/.rdata/.bss (0x00580000..0x006C0000) for pointers to FlightDrawChar functions
+    uint32_t targets[] = { 0x00479430u, 0x00479710u, 0x0047B240u };
+    const char* names[] = { "FlightDrawChar16_A", "FlightDrawChar16_B", "FlightDrawChar8_A" };
+    int hits = 0;
+    uint8_t* p = (uint8_t*)0x00580000u;
+    uint8_t* end = (uint8_t*)0x006C0000u;
+    MEMORY_BASIC_INFORMATION mbi;
+    while (p < end) {
+        if (VirtualQuery(p, &mbi, sizeof(mbi)) == 0) break;
+        if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+            uint8_t* s = (uint8_t*)mbi.BaseAddress;
+            uint8_t* e = s + mbi.RegionSize;
+            if (s < p) s = p;
+            if (e > end) e = end;
+            for (uint8_t* q = s; q + 4 <= e; q += 4) {
+                uint32_t v;
+                memcpy(&v, q, 4);
+                for (int t = 0; t < 3; ++t) {
+                    if (v == targets[t]) {
+                        LogMsg("[DATA_PTR] %s (0x%08X) stored at 0x%08X\n", names[t], v, (unsigned int)(uintptr_t)q);
+                        ++hits;
+                    }
+                }
+            }
+        }
+        p = (uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+    }
+    LogMsg("[DONE] data ptr scan: %d hit(s)\n", hits);
+
+    // 2) One-shot code dump of FlightMeasureStr caller regions
+    struct Range { uint32_t start; uint32_t len; };
+    Range ranges[] = {
+        { 0x0041D6C0u, 0x0160u },
+        { 0x0042DD20u, 0x0100u },
+        { 0x0042F300u, 0x0140u },
+        { 0x00453480u, 0x0700u },
+        { 0x00457400u, 0x0100u },
+        { 0x00463D80u, 0x01C0u },
+        { 0x00465540u, 0x00C0u },
+    };
+    FILE* bf = NULL;
+    fopen_s(&bf, "tie95_flight_callers.bin", "wb");
+    if (bf) {
+        for (size_t i = 0; i < sizeof(ranges)/sizeof(ranges[0]); ++i) {
+            fwrite(&ranges[i].start, 4, 1, bf);
+            fwrite(&ranges[i].len, 4, 1, bf);
+            fwrite((void*)ranges[i].start, 1, ranges[i].len, bf);
+        }
+        fclose(bf);
+        LogMsg("[OK] Wrote tie95_flight_callers.bin (7 caller regions)\n");
+    }
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -501,7 +556,8 @@ static DWORD WINAPI InitThread(LPVOID) {
             LoadDictionary();
             InstallHook();
             InstallFmtHook();
-            // FlightMeasureStr hook disabled in v15 to keep xwa_ddraw_d3d11 100% stable in flight.
+            DumpFlightCallersAndDataPtrs();
+            // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
         Sleep(100);
@@ -527,7 +583,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v19 (dsound.dll proxy + untouched xwa_ddraw_d3d11!) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v20 (dsound.dll proxy + one-shot flight data/caller dump) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
