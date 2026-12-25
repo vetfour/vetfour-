@@ -239,7 +239,7 @@ static void InstallHook() {
     g_trampoline[7] = 0xE9;
     int32_t backRel = (int32_t)((target + 7) - (g_trampoline + 12));
     memcpy(g_trampoline + 8, &backRel, 4);
-    g_origDrawString = (DrawStringFn)g_trampoline;
+    g_origDrawString = (DrawStringFn)(void*)g_trampoline;
 
     // Patch target: JMP Hooked_DrawString + 2 NOPs
     VirtualProtect(target, 7, PAGE_EXECUTE_READWRITE, &oldProt);
