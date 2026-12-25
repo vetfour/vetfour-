@@ -367,7 +367,10 @@ static void ScanFlightFontXrefs() {
 
 
 // ---- Formatted (wrapped/colored) LFD text renderer, e.g. mission briefing paragraphs ----
-typedef int (__cdecl *DrawFmtFn)(const char* s);
+// 0x004B1F00 takes 3 args on the stack (caller does add esp,0xC):
+//   s = text, arg2 = char width table, arg3 = glyph bitmap data
+// Passing only s made the original read garbage for arg2/arg3 -> garbled text.
+typedef void (__cdecl *DrawFmtFn)(const char* s, void* a2, void* a3);
 static DrawFmtFn g_origDrawFmt = NULL;
 static uint8_t g_trampFmt[32];
 static FILE* g_fmtLog = NULL;
@@ -395,8 +398,8 @@ static std::string NormalizeFmtTags(const char* s) {
     return out;
 }
 
-static int __cdecl Hooked_DrawFormatted(const char* s) {
-    if (!s || !*s) return g_origDrawFmt(s);
+static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
+    if (!s || !*s) { g_origDrawFmt(s, a2, a3); return; }
 
     if (g_fmtLog && g_seenFmt.size() < 500) {
         std::string k(s);
@@ -418,14 +421,14 @@ static int __cdecl Hooked_DrawFormatted(const char* s) {
     if (ko) {
         std::wstring disp = StripBrackets(*ko);
         RenderWideToFramebuffer(disp.c_str());
-        return 0;
+        return;
     }
     if (HasNonAscii(s)) {
         std::wstring ws = Utf8ToWide(s);
-        if (!ws.empty()) { std::wstring d = StripBrackets(ws); RenderWideToFramebuffer(d.c_str()); return 0; }
+        if (!ws.empty()) { std::wstring d = StripBrackets(ws); RenderWideToFramebuffer(d.c_str()); return; }
     }
     LogUnmatched(s);
-    return g_origDrawFmt(s);
+    g_origDrawFmt(s, a2, a3);
 }
 
 static void InstallFmtHook() {
@@ -484,33 +487,6 @@ static void InstallHook() {
     LogMsg("[OK] Installed Korean TTF hook on DrawString (0x%08X)!\n", ADDR_DRAW_STRING);
 }
 
-
-static void DumpFmtFunctionAndCallers() {
-    FILE* f = NULL;
-    fopen_s(&f, "tie95_fmtdump.bin", "wb");
-    if (f) {
-        fwrite((void*)0x004B1F00u, 1, 0x500, f);   // 0x004B1F00 .. 0x004B2400
-        fclose(f);
-        LogMsg("[OK] Dumped fmt function code to tie95_fmtdump.bin (0x500 bytes from 0x004B1F00)\n");
-    }
-    uint8_t* textStart = (uint8_t*)0x00401000u;
-    size_t textSize = 0x000DA860u;
-    int hits = 0;
-    for (size_t i = 0; i + 5 < textSize && hits < 12; ++i) {
-        if (textStart[i] != 0xE8) continue;
-        int32_t rel; memcpy(&rel, textStart + i + 1, 4);
-        uint32_t target = (uint32_t)(0x00401000u + i + 5 + rel);
-        if (target == 0x004B1F00u) {
-            uint32_t site = (uint32_t)(0x00401000u + i);
-            LogMsg("[CALLFMT] call at 0x%08X; following bytes:", site);
-            for (int k = 5; k < 21; ++k) LogMsg(" %02X", textStart[i + k]);
-            LogMsg("\n");
-            ++hits;
-        }
-    }
-    LogMsg("[DONE] fmt caller scan: %d call site(s)\n", hits);
-}
-
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -520,7 +496,6 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallHook();
             InstallFmtHook();
             InstallFlightMeasureHook();
-            DumpFmtFunctionAndCallers();
             return 0;
         }
         Sleep(100);
@@ -544,7 +519,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v13 (+ fmt function code dump + caller scan) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v14 (Formatted Text: 3-arg pass-through + \x02/\x01 -> [ ] normalize) ===\n");
         if (LoadOriginalDDraw()) {
             CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         }
