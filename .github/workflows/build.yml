@@ -1,0 +1,26 @@
+name: Build TIE95 ddraw proxy (x86)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MSVC x86 Developer Environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+      - name: Compile 32-bit ddraw.dll proxy
+        run: |
+          cl /nologo /LD /O2 /MT ddraw_proxy.cpp /link /DEF:ddraw.def /OUT:ddraw.dll
+      - name: Upload ddraw.dll artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tie95-ddraw-proxy-x86
+          path: |
+            ddraw.dll
+            README_빌드및적용.txt
