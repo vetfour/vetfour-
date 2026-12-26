@@ -1710,14 +1710,20 @@ static bool g_joyMapInit = false;
 static void BuildJoyMap() {
     if (g_joyMapInit || !g_orig_joyGetDevCapsA) return;
     g_joyMapInit = true;
+    static int tries = 0;
+    bool logNow = (tries++ < 2);
     UINT total = g_orig_joyGetNumDevs ? g_orig_joyGetNumDevs() : 0;
     if (total > 16) total = 16;
+    g_joyRealCount = 0;
     for (UINT i = 0; i < total; ++i) {
         JOYCAPSA caps; memset(&caps, 0, sizeof(caps));
-        if (g_orig_joyGetDevCapsA(i, &caps, sizeof(caps)) == JOYERR_NOERROR) {
+        MMRESULT r = g_orig_joyGetDevCapsA(i, &caps, sizeof(caps));
+        if (r == JOYERR_NOERROR) {
             bool skip = IsRazerVirtualName(caps.szPname, NULL) || (caps.wMid == 0x1532);
-            LogMsg("[JOY] id=%u name='%s' mid=0x%04X pid=0x%04X%s\n", i, caps.szPname, (unsigned)caps.wMid, (unsigned)caps.wPid, skip ? "  -> SKIP" : "");
+            if (logNow) LogMsg("[JOY] id=%u OK name='%s' mid=0x%04X pid=0x%04X%s\n", i, caps.szPname, (unsigned)caps.wMid, (unsigned)caps.wPid, skip ? "  -> SKIP" : "");
             if (!skip && g_joyRealCount < 16) g_joyReal[g_joyRealCount++] = i;
+        } else if (logNow) {
+            LogMsg("[JOY] id=%u caps err=%u\n", i, (unsigned)r);
         }
     }
     if (g_joyRealCount == 0) g_joyMapInit = false;   // no real pad found yet: keep identity mapping
@@ -1929,7 +1935,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v59 (dsound.dll proxy + joystick filter by vendor ID wMid 0x1532 + caps log) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v60 (dsound.dll proxy + log all joystick ids incl. failures) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
