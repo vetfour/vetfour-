@@ -813,51 +813,50 @@ static void __cdecl Hooked_FlightDrawChar(char c) {
     g_origFlightDrawChar(c);
 }
 
-static void InstallFlightDrawCharHook() {
-    uint8_t* target = (uint8_t*)ADDR_FLIGHT_DRAWCHAR;
+static uint8_t g_trampFlightDrawChar2[32];
+static FlightDrawCharFn g_origFlightDrawChar2 = NULL;
+
+static void __cdecl Hooked_FlightDrawChar2(char c) {
+    if (g_drawCharLog && g_seenDrawCharRA.size() < 800) {
+        uint32_t ra = (uint32_t)(uintptr_t)_ReturnAddress();
+        if (g_seenDrawCharRA.find(ra) == g_seenDrawCharRA.end()) {
+            g_seenDrawCharRA[ra] = 1;
+            fprintf(g_drawCharLog, "[DC2 RA=0x%08X] '%c' 0x%02X\n", ra, (c >= 32 && c < 127) ? c : '.', (unsigned char)c);
+            fflush(g_drawCharLog);
+        }
+    }
+    g_origFlightDrawChar2(c);
+}
+
+static void InstallOneDrawCharHook(uint32_t addr, uint8_t* tramp, FlightDrawCharFn* orig, void* handler) {
+    uint8_t* target = (uint8_t*)addr;
     static const uint8_t kExp[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x2C};
     if (memcmp(target, kExp, 6) != 0) {
-        LogMsg("[ERR] Unexpected prologue at FlightDrawChar (0x%08X)\n", ADDR_FLIGHT_DRAWCHAR);
+        LogMsg("[ERR] Unexpected prologue at DrawChar 0x%08X\n", addr);
         return;
     }
     DWORD oldProt = 0;
-    VirtualProtect(g_trampFlightDrawChar, sizeof(g_trampFlightDrawChar), PAGE_EXECUTE_READWRITE, &oldProt);
-    memcpy(g_trampFlightDrawChar, target, 6);
-    g_trampFlightDrawChar[6] = 0xE9;
-    int32_t backRel = (int32_t)((target + 6) - (g_trampFlightDrawChar + 11));
-    memcpy(g_trampFlightDrawChar + 7, &backRel, 4);
-    g_origFlightDrawChar = (FlightDrawCharFn)(void*)g_trampFlightDrawChar;
+    VirtualProtect(tramp, 32, PAGE_EXECUTE_READWRITE, &oldProt);
+    memcpy(tramp, target, 6);
+    tramp[6] = 0xE9;
+    int32_t backRel = (int32_t)((target + 6) - (tramp + 11));
+    memcpy(tramp + 7, &backRel, 4);
+    *orig = (FlightDrawCharFn)(void*)tramp;
 
     VirtualProtect(target, 6, PAGE_EXECUTE_READWRITE, &oldProt);
     target[0] = 0xE9;
-    int32_t hookRel = (int32_t)((uint8_t*)Hooked_FlightDrawChar - (target + 5));
+    int32_t hookRel = (int32_t)((uint8_t*)handler - (target + 5));
     memcpy(target + 1, &hookRel, 4);
     target[5] = 0x90;
     VirtualProtect(target, 6, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), target, 6);
-
-    fopen_s(&g_drawCharLog, "tie95_drawchar_ra.txt", "w");
-    LogMsg("[OK] Installed FlightDrawChar RA probe on 0x%08X!\n", ADDR_FLIGHT_DRAWCHAR);
+    LogMsg("[OK] Hooked DrawChar 0x%08X\n", addr);
 }
 
-static void DumpCodeV29() {
-    struct Range { uint32_t start; uint32_t len; };
-    Range ranges[] = {
-        { 0x00415540u, 0x0120u },   // new DrawChar RA 0x004155BC
-        { 0x004585C0u, 0x0120u },   // new DrawChar RA 0x00458665
-        { 0x0042ED00u, 0x0080u },   // goals text caller (already known)
-    };
-    FILE* bf = NULL;
-    fopen_s(&bf, "tie95_flight_code3.bin", "wb");
-    if (bf) {
-        for (size_t i = 0; i < sizeof(ranges)/sizeof(ranges[0]); ++i) {
-            fwrite(&ranges[i].start, 4, 1, bf);
-            fwrite(&ranges[i].len, 4, 1, bf);
-            fwrite((void*)ranges[i].start, 1, ranges[i].len, bf);
-        }
-        fclose(bf);
-        LogMsg("[OK] Wrote tie95_flight_code3.bin\n");
-    }
+static void InstallFlightDrawCharHook() {
+    InstallOneDrawCharHook(ADDR_FLIGHT_DRAWCHAR, g_trampFlightDrawChar, &g_origFlightDrawChar, (void*)Hooked_FlightDrawChar);
+    InstallOneDrawCharHook(0x00479430u, g_trampFlightDrawChar2, &g_origFlightDrawChar2, (void*)Hooked_FlightDrawChar2);
+    fopen_s(&g_drawCharLog, "tie95_drawchar_ra.txt", "w");
 }
 
 static DWORD WINAPI InitThread(LPVOID) {
@@ -899,7 +898,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v29 (dsound.dll proxy + DrawString string log + RA site dump) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v30 (dsound.dll proxy + both DrawChar twins RA probe) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
