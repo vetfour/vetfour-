@@ -513,6 +513,7 @@ static void InstallHook() {
 #define ADDR_F_RIGHT           0x005926D0u
 #define ADDR_F_BOTTOM          0x005A26CCu
 #define ADDR_F_SCREENW         0x004EB744u
+#define ADDR_F_HUD_FB          0x004EB744u   // 16-bit flight framebuffer base pointer
 
 typedef void (__cdecl *FlightDrawTextFn)(const char* s);
 static FlightDrawTextFn g_origFlightDrawText = NULL;
@@ -561,8 +562,9 @@ static const std::wstring* LookupFlightDict(const char* s) {
 
 static bool RenderWideToFlight(const wchar_t* ws) {
     if (!ws || !*ws) return false;
-    uint32_t* lines = (uint32_t*)ADDR_F_HUD_LINES16;   // array of per-scanline pointers (480 entries)
-    if (!lines[0]) return false;
+    uint8_t* fbBase = *(uint8_t**)ADDR_F_HUD_FB;
+    if (!fbBase || (uintptr_t)fbBase < 0x10000) return false;
+    uint32_t* lines = (uint32_t*)ADDR_F_HUD_LINES16;   // array of per-scanline BYTE OFFSETS from fbBase (480 entries)
     short curX = *(short*)ADDR_F_HUD_CURSOR_X;
     short curY = *(short*)ADDR_F_HUD_CURSOR_Y;
     uint8_t colorIdx = *(uint8_t*)ADDR_F_HUD_COLOR;
@@ -608,9 +610,7 @@ static bool RenderWideToFlight(const wchar_t* ws) {
     for (int y = 0; y < bmpH; ++y) {
         int dy = curY + y;
         if (dy < top || dy > bottom || dy < 0 || dy >= 480) continue;
-        uint32_t lineAddr = lines[dy];
-        if (!lineAddr) continue;
-        uint16_t* row = (uint16_t*)(uintptr_t)lineAddr;
+        uint16_t* row = (uint16_t*)(fbBase + lines[dy]);
         uint32_t* srcRow = pixels + y * bmpW;
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
@@ -747,7 +747,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v24 (dsound.dll proxy + flight HUD hook + scanline table diagnostics) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v25 (dsound.dll proxy + flight HUD Korean via fbbase+row offsets) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
