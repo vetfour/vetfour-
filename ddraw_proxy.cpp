@@ -859,6 +859,39 @@ static void InstallFlightDrawCharHook() {
     fopen_s(&g_drawCharLog, "tie95_drawchar_ra.txt", "w");
 }
 
+
+static void ScanTextRefsV31() {
+    uint8_t* text = (uint8_t*)0x00401000u;
+    size_t sz = 0x000DA860u;
+    uint32_t needles[2] = { 0x005F3BE0u, 0x005971A0u };
+    const char* names[2] = { "LINES_5F3BE0", "PAL_5971A0" };
+    FILE* bf = NULL;
+    fopen_s(&bf, "tie95_text_refs.bin", "wb");
+    int total = 0;
+    for (int t = 0; t < 2; ++t) {
+        int hits = 0;
+        for (size_t i = 0; i + 4 <= sz; ++i) {
+            uint32_t v;
+            memcpy(&v, text + i, 4);
+            if (v == needles[t]) {
+                uint32_t at = (uint32_t)(uintptr_t)(text + i);
+                if (hits < 40) LogMsg("[REF] %s at 0x%08X\n", names[t], at);
+                ++hits;
+                if (bf) {
+                    uint32_t start = at - 0x40, len = 0x80;
+                    fwrite(&start, 4, 1, bf);
+                    fwrite(&len, 4, 1, bf);
+                    fwrite((void*)(uintptr_t)start, 1, len, bf);
+                }
+                ++total;
+            }
+        }
+        LogMsg("[REF] %s total=%d\n", names[t], hits);
+    }
+    if (bf) fclose(bf);
+    LogMsg("[OK] Wrote tie95_text_refs.bin (%d regions)\n", total);
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -871,6 +904,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallFlightDrawTextHook();
             InstallFlightMeasureHook();
             InstallFlightDrawCharHook();
+            ScanTextRefsV31();
                         // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -897,7 +931,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v30 (dsound.dll proxy + both DrawChar twins RA probe) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v31 (dsound.dll proxy + scan .text refs to flight scanline table/palette) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
