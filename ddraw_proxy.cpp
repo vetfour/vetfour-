@@ -1640,6 +1640,32 @@ nothandled:
 
 
 // ---- v71: one-time runtime scan to locate the Message Log (L key) drawing routine ----
+
+// ---- v72: dump Message Log renderer code bytes (0x004568C0..0x00456A20) into log ----
+static void DumpMsgLogCode() {
+    uint8_t* p = (uint8_t*)0x004568C0u;
+    size_t n = 0x160;
+    LogMsg("[MLOG-HEX] 0x004568C0 len=0x%X\n", (unsigned)n);
+    for (size_t i = 0; i < n; i += 16) {
+        char buf[128];
+        int k = sprintf_s(buf, "%08X: ", (unsigned)(0x004568C0u + i));
+        for (size_t j = 0; j < 16 && i + j < n; ++j)
+            k += sprintf_s(buf + k, sizeof(buf) - k, "%02X ", p[i + j]);
+        LogMsg("[MLOG-HEX] %s\n", buf);
+    }
+    // Also dump bytes around 0x0045672D (possible second queue reader)
+    uint8_t* q = (uint8_t*)0x00456710u;
+    size_t qn = 0xA0;
+    LogMsg("[MLOG-HEX] 0x00456710 len=0x%X\n", (unsigned)qn);
+    for (size_t i = 0; i < qn; i += 16) {
+        char buf[128];
+        int k = sprintf_s(buf, "%08X: ", (unsigned)(0x00456710u + i));
+        for (size_t j = 0; j < 16 && i + j < qn; ++j)
+            k += sprintf_s(buf + k, sizeof(buf) - k, "%02X ", q[i + j]);
+        LogMsg("[MLOG-HEX] %s\n", buf);
+    }
+}
+
 static void ScanMsgLogSites() {
     uint8_t* start = (uint8_t*)0x00401000u;
     size_t len = 0x004DB860u - 0x00401000u;
@@ -2239,7 +2265,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallSetCursorHook();
             DumpMsgRendererV35();
             InstallMsgCharHook();
-            ScanMsgLogSites();
+            DumpMsgLogCode();
             ScanJoystickMsgRefs();
             DumpJoyCodeV55();
             DumpJoyCallersV56();
@@ -2266,7 +2292,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v71 (v70 + Message Log routine scanner) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v72 (v70 + Message Log hex dump) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
