@@ -1175,12 +1175,11 @@ static uint8_t g_trampSetCursor[16];
 static std::unordered_map<uint32_t,int> g_seenSetCur;
 
 static void __cdecl Hooked_SetCursor(short x, short y) {
-    if (g_drawCharLog && g_seenSetCur.size() < 400) {
+    if (g_seenSetCur.size() < 120) {
         uint32_t ra = (uint32_t)(uintptr_t)_ReturnAddress();
-        if (g_seenSetCur.find(ra) == g_seenSetCur.end()) {
+        if (ra != 0x00456643u && g_seenSetCur.find(ra) == g_seenSetCur.end()) {
             g_seenSetCur[ra] = 1;
-            fprintf(g_drawCharLog, "[CUR RA=0x%08X] x=%d y=%d\n", ra, x, y);
-            fflush(g_drawCharLog);
+            LogMsg("[CUR RA=0x%08X] x=%d y=%d\n", ra, (int)x, (int)y);
         }
     }
     g_origSetCursor(x, y);
@@ -2265,7 +2264,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallSetCursorHook();
             DumpMsgRendererV35();
             InstallMsgCharHook();
-            DumpMsgLogCode();
+            InstallSetCursorHook();
             ScanJoystickMsgRefs();
             DumpJoyCodeV55();
             DumpJoyCallersV56();
@@ -2292,7 +2291,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v72 (v70 + Message Log hex dump) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v73 (v70 + SetCursorXY caller trace for Message Log) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
