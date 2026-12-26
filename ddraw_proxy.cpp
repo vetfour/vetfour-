@@ -1863,6 +1863,36 @@ static void ScanJoystickMsgRefs() {
     }
 }
 
+// ---- v55: dump the joystick-required message routine and find its callers ----
+static void DumpJoyCodeV55() {
+    uint8_t* start = (uint8_t*)0x0049CC00u;
+    size_t len = 0x800;
+    FILE* f = NULL;
+    fopen_s(&f, "tie95_joycode.bin", "wb");
+    if (f) {
+        fwrite(start, 1, len, f);
+        fclose(f);
+        LogMsg("[JOYDUMP] wrote tie95_joycode.bin 0x%X bytes from 0x%08X\n", (unsigned)len, (uint32_t)(uintptr_t)start);
+    }
+    uint8_t* textStart = (uint8_t*)0x00401000u;
+    size_t textSize = 0x000DA860u;
+    int hits = 0;
+    for (size_t i = 0; i + 5 <= textSize; ++i) {
+        if (textStart[i] != 0xE8) continue;
+        int32_t rel; memcpy(&rel, textStart + i + 1, 4);
+        uint32_t tgt = (uint32_t)(uintptr_t)(textStart + i + 5) + (uint32_t)rel;
+        if (tgt >= 0x0049CC00u && tgt < 0x0049D400u) {
+            LogMsg("[JOYCALL] call at 0x%08X -> 0x%08X ; bytes:", (uint32_t)(uintptr_t)(textStart + i), tgt);
+            size_t a = (i >= 16) ? i - 16 : 0;
+            size_t b = (i + 28 <= textSize) ? i + 28 : textSize;
+            for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
+            LogMsg("\n");
+            if (++hits >= 24) break;
+        }
+    }
+    LogMsg("[JOYCALL] hits=%d\n", hits);
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -1881,6 +1911,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             DumpMsgRendererV35();
             InstallMsgCharHook();
             ScanJoystickMsgRefs();
+            DumpJoyCodeV55();
                         // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -1907,7 +1938,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v54 (dsound.dll proxy + scan for references to joystick-required message) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v55 (dsound.dll proxy + dump joystick-check code and its callers) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
