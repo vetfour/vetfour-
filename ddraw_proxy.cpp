@@ -977,6 +977,60 @@ static void DumpMsgRendererV35() {
 // ---- v37: hook the message-line char loop at 0x4565a1 (push eax; call [0x5918e4]) ----
 extern "C" { char* g_msgSkipPtr = NULL; }
 
+
+static std::wstring g_patOut;
+static const wchar_t* CraftNameKo(const std::string& n) {
+    if (n == "Y-wing" || n == "Y-wings") return L"Y윙";
+    if (n == "X-wing" || n == "X-wings") return L"X윙";
+    if (n == "A-wing" || n == "A-wings") return L"A윙";
+    if (n == "B-wing" || n == "B-wings") return L"B윙";
+    if (n == "Freighter" || n == "Freighters") return L"화물선";
+    if (n == "Transport" || n == "Transports") return L"수송선";
+    if (n == "Shuttle" || n == "Shuttles") return L"셔틀";
+    if (n == "Container" || n == "Containers") return L"컨테이너";
+    if (n == "TIE Fighter") return L"타이 파이터";
+    if (n == "TIE Bomber") return L"타이 봄버";
+    if (n == "TIE Interceptor") return L"타이 인터셉터";
+    if (n == "Corvette") return L"코르벳";
+    if (n == "Frigate") return L"프리깃";
+    if (n == "Star Destroyer") return L"스타 디스트로이어";
+    if (n == "Gunboat") return L"건보트";
+    return NULL;
+}
+
+static const wchar_t* TranslateMessagePattern(const char* s) {
+    // "New craft alert, [<num> <craft>] at [<dist>] km"
+    if (strncmp(s, "New craft alert, [", 18) == 0) {
+        const char* a = s + 18;
+        const char* bend = strchr(a, ']');
+        if (!bend) return NULL;
+        std::string mid(a, bend - a);
+        const char* at = strstr(bend, " at [");
+        if (!at) return NULL;
+        const char* d = at + 5;
+        const char* dend = strchr(d, ']');
+        if (!dend) return NULL;
+        std::string dist(d, dend - d);
+        while (!dist.empty() && (dist.front() == ' ' || dist.front() == '\\t')) dist.erase(dist.begin());
+        while (!dist.empty() && dist.back() == ' ') dist.pop_back();
+        // split mid: "<num> <name>"
+        size_t sp = mid.find(' ');
+        std::string num = (sp == std::string::npos) ? mid : mid.substr(0, sp);
+        std::string name = (sp == std::string::npos) ? "" : mid.substr(sp + 1);
+        while (!name.empty() && name.front() == ' ') name.erase(name.begin());
+        const wchar_t* nameKo = CraftNameKo(name);
+        g_patOut = L"신규 함선 경보: [";
+        g_patOut += Utf8ToWide(num);
+        g_patOut += L" ";
+        g_patOut += nameKo ? nameKo : Utf8ToWide(name);
+        g_patOut += L"] ";
+        g_patOut += Utf8ToWide(dist);
+        g_patOut += L" km";
+        return g_patOut.c_str();
+    }
+    return NULL;
+}
+
 extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
     static int g_msgCalls = 0;
     if (g_msgCalls < 40) { ++g_msgCalls; LogMsg("[MSGCALL] c=%d(0x%02X) count=%d s='%s'\n", c, (unsigned char)c, count, curPtr ? curPtr : "(null)"); }
@@ -991,8 +1045,12 @@ extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
             ko = LookupFlightDict(tmp.c_str());
         }
     }
-    if (!ko) return 0;
-    if (!RenderWideToFlight(ko->c_str())) return 0;
+    const wchar_t* pat = NULL;
+    if (!ko) {
+        pat = TranslateMessagePattern(s);
+        if (!pat) return 0;
+    }
+    if (!RenderWideToFlight(ko ? ko->c_str() : pat)) return 0;
     size_t len = strlen(s);
     if (len == 0) return 0;
     g_msgSkipPtr = (char*)(s + len - 1);   // loop does inc esi after this, so land on the NUL
@@ -1095,7 +1153,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v40 (dsound.dll proxy + message-line Korean hook, asm call fix) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v41 (dsound.dll proxy + message pattern translation: New craft alert) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
