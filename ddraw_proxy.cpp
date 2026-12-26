@@ -476,6 +476,7 @@ static FILE* g_flightLog = NULL;
 static std::unordered_map<std::string, int> g_seenFlight;
 
 static const std::wstring* LookupFlightDict(const char* s);
+static const std::wstring* LookupGoalPattern(const char* s);
 static std::unordered_map<std::string, short> g_koMeasureCache;
 
 static short MeasureKoreanWidth(const std::wstring& ws, int rawH) {
