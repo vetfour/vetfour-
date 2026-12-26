@@ -988,27 +988,137 @@ extern "C" { char* g_msgSkipPtr = NULL; }
 
 
 static std::wstring g_patOut;
+
+static std::string TrimSpaces(std::string x) {
+    while (!x.empty() && (x.front() == ' ' || x.front() == '\t')) x.erase(x.begin());
+    while (!x.empty() && (x.back() == ' ' || x.back() == '\t')) x.pop_back();
+    return x;
+}
+
+static std::string StripPunctEnd(std::string x) {
+    x = TrimSpaces(x);
+    while (!x.empty() && (x.back() == '.' || x.back() == '!' || x.back() == '?')) x.pop_back();
+    return TrimSpaces(x);
+}
+
+static std::string StripBrackets(std::string x) {
+    std::string out;
+    out.reserve(x.size());
+    for (char ch : x) if (ch != '[' && ch != ']') out.push_back(ch);
+    return out;
+}
+
 static const wchar_t* CraftNameKo(const std::string& n) {
-    if (n == "Y-wing" || n == "Y-wings") return L"Y윙";
-    if (n == "X-wing" || n == "X-wings") return L"X윙";
-    if (n == "A-wing" || n == "A-wings") return L"A윙";
-    if (n == "B-wing" || n == "B-wings") return L"B윙";
+    if (n == "Y-wing" || n == "Y-wings") return L"Y-윙";
+    if (n == "X-wing" || n == "X-wings") return L"X-윙";
+    if (n == "A-wing" || n == "A-wings") return L"A-윙";
+    if (n == "B-wing" || n == "B-wings") return L"B-윙";
+    if (n == "Z-95 Headhunter" || n == "Z-95 Headhunters" || n == "Z-95") return L"Z-95 헤드헌터";
     if (n == "Freighter" || n == "Freighters") return L"화물선";
     if (n == "Transport" || n == "Transports") return L"수송선";
+    if (n == "Assault Transport" || n == "Assault Transports") return L"돌격 수송선";
     if (n == "Shuttle" || n == "Shuttles") return L"셔틀";
     if (n == "Container" || n == "Containers") return L"컨테이너";
-    if (n == "TIE Fighter") return L"타이 파이터";
-    if (n == "TIE Bomber") return L"타이 봄버";
-    if (n == "TIE Interceptor") return L"타이 인터셉터";
-    if (n == "Corvette") return L"코르벳";
-    if (n == "Frigate") return L"프리깃";
-    if (n == "Star Destroyer") return L"스타 디스트로이어";
-    if (n == "Gunboat") return L"건보트";
+    if (n == "TIE Fighter" || n == "TIE Fighters") return L"타이 파이터";
+    if (n == "TIE Bomber" || n == "TIE Bombers") return L"타이 봄버";
+    if (n == "TIE Interceptor" || n == "TIE Interceptors") return L"타이 인터셉터";
+    if (n == "TIE Advanced" || n == "TIE Advanceds") return L"타이 어드밴스드";
+    if (n == "TIE Defender" || n == "TIE Defenders") return L"타이 디펜더";
+    if (n == "Corvette" || n == "Corvettes" || n == "Corellian Corvette") return L"코르벳";
+    if (n == "Frigate" || n == "Frigates" || n == "Nebulon-B Frigate") return L"프리깃";
+    if (n == "Star Destroyer" || n == "Star Destroyers") return L"스타 디스트로이어";
+    if (n == "Cruiser" || n == "Cruisers" || n == "Calamari Cruiser") return L"순양함";
+    if (n == "Interdictor" || n == "Interdictor Cruiser") return L"인터딕터";
+    if (n == "Gunboat" || n == "Gunboats" || n == "Assault Gunboat") return L"어설트 건보트";
+    if (n == "Missile Boat" || n == "Missile Boats") return L"미사일 보트";
+    if (n == "Platform" || n == "Platforms") return L"플랫폼";
+    if (n == "Buoy" || n == "Buoys") return L"부표";
+    if (n == "Tug" || n == "Tugs") return L"예인선";
+    if (n == "Heavy Lifter") return L"중량 수송기";
+    if (n == "Probe" || n == "Probes") return L"정찰기";
+    if (n == "Mine" || n == "Mines") return L"기뢰";
+    if (n == "Satellite" || n == "Satellites") return L"위성";
     return NULL;
 }
 
+static std::wstring ReplaceShipPrefixKo(const std::string& raw) {
+    static const struct { const char* en; const wchar_t* ko; } kPref[] = {
+        { "Corellian Corvette ", L"코렐리안 코르벳 " },
+        { "Corellian Transport ", L"코렐리안 수송선 " },
+        { "Nebulon-B Frigate ", L"네불론-B 프리깃 " },
+        { "Assault Transport ", L"돌격 수송선 " },
+        { "Assault Gunboat ", L"어설트 건보트 " },
+        { "Missile Boat ", L"미사일 보트 " },
+        { "Star Destroyer ", L"스타 디스트로이어 " },
+        { "TIE Interceptor ", L"타이 인터셉터 " },
+        { "TIE Advanced ", L"타이 어드밴스드 " },
+        { "TIE Defender ", L"타이 디펜더 " },
+        { "TIE Fighter ", L"타이 파이터 " },
+        { "TIE Bomber ", L"타이 봄버 " },
+        { "Freighter ", L"화물선 " },
+        { "Transport ", L"수송선 " },
+        { "Shuttle ", L"셔틀 " },
+        { "Container ", L"컨테이너 " },
+        { "Corvette ", L"코르벳 " },
+        { "Frigate ", L"프리깃 " },
+        { "Gunboat ", L"어설트 건보트 " },
+        { "Platform ", L"플랫폼 " },
+        { "Y-wing ", L"Y-윙 " },
+        { "X-wing ", L"X-윙 " },
+        { "A-wing ", L"A-윙 " },
+        { "B-wing ", L"B-윙 " },
+        { "Z-95 ", L"Z-95 " },
+        { "Buoy ", L"부표 " },
+    };
+    std::string x = TrimSpaces(StripBrackets(raw));
+    for (size_t i = 0; i < sizeof(kPref)/sizeof(kPref[0]); ++i) {
+        size_t plen = strlen(kPref[i].en);
+        if (strncmp(x.c_str(), kPref[i].en, plen) == 0) {
+            return std::wstring(kPref[i].ko) + Utf8ToWide(x.substr(plen));
+        }
+    }
+    return Utf8ToWide(x);
+}
+
+static std::wstring ReplaceCallsignSuffixKo(const std::string& raw) {
+    static const struct { const char* en; const wchar_t* ko; } kTail[] = {
+        { "attacking target", L"표적 공격 중" },
+        { "patrolling for craft to attack", L"적 기체 탐색·순찰 중" },
+        { "setting up for attack run", L"공격 접근 준비 중" },
+        { "returning to base", L"기지 귀환 중" },
+        { "returning to mothership", L"모함 귀환 중" },
+        { "entering hyperspace", L"하이퍼스페이스 진입 중" },
+        { "departing", L"이탈 중" },
+        { "standing by", L"대기 중" },
+        { "inspecting", L"검문 중" },
+        { "boarding", L"승선 중" },
+        { "capturing", L"나포 중" },
+        { "escorting", L"호위 중" },
+        { "disabling", L"무력화 중" },
+        { "destroying", L"파괴 중" },
+        { "awaiting orders", L"명령 대기 중" },
+        { "on patrol", L"순찰 중" },
+        { "under attack", L"공격받는 중" },
+        { "disabled", L"무력화됨" },
+        { "destroyed", L"파괴됨" },
+        { "captured", L"나포됨" },
+        { "inspected", L"검문 완료" },
+        { "boarded", L"승선 완료" },
+        { "arrived", L"도착" },
+    };
+    std::string x = StripPunctEnd(raw);
+    for (size_t i = 0; i < sizeof(kTail)/sizeof(kTail[0]); ++i) {
+        if (_stricmp(x.c_str(), kTail[i].en) == 0) return kTail[i].ko;
+    }
+    return Utf8ToWide(x);
+}
+
 static const wchar_t* TranslateMessagePattern(const char* s) {
-    // "New craft alert, [<num> <craft>] at [<dist>] km"
+    if (!s || !*s) return NULL;
+    std::string src(s);
+    std::string clean = StripPunctEnd(src);
+
+    // 1. "New craft alert, [<num> <craft>] at [<dist>] km"
     if (strncmp(s, "New craft alert, [", 18) == 0) {
         const char* a = s + 18;
         const char* bend = strchr(a, ']');
@@ -1019,14 +1129,10 @@ static const wchar_t* TranslateMessagePattern(const char* s) {
         const char* d = at + 5;
         const char* dend = strchr(d, ']');
         if (!dend) return NULL;
-        std::string dist(d, dend - d);
-        while (!dist.empty() && (dist.front() == ' ' || dist.front() == '\\t')) dist.erase(dist.begin());
-        while (!dist.empty() && dist.back() == ' ') dist.pop_back();
-        // split mid: "<num> <name>"
+        std::string dist = TrimSpaces(std::string(d, dend - d));
         size_t sp = mid.find(' ');
         std::string num = (sp == std::string::npos) ? mid : mid.substr(0, sp);
-        std::string name = (sp == std::string::npos) ? "" : mid.substr(sp + 1);
-        while (!name.empty() && name.front() == ' ') name.erase(name.begin());
+        std::string name = (sp == std::string::npos) ? "" : TrimSpaces(mid.substr(sp + 1));
         const wchar_t* nameKo = CraftNameKo(name);
         g_patOut = L"신규 함선 경보: [";
         g_patOut += Utf8ToWide(num);
@@ -1037,9 +1143,106 @@ static const wchar_t* TranslateMessagePattern(const char* s) {
         g_patOut += L" km";
         return g_patOut.c_str();
     }
+
+    // 2. "<X> has been <state>" (inspected / destroyed / disabled / captured / boarded)
+    static const struct { const char* eng; const wchar_t* ko; } kBeen[] = {
+        { " has been inspected", L" 검문 완료" },
+        { " has been [inspected", L" [검문 완료]" },
+        { " has been destroyed", L" 파괴됨" },
+        { " has been [destroyed", L" [파괴됨]" },
+        { " has been disabled", L" 무력화됨" },
+        { " has been [disabled", L" [무력화됨]" },
+        { " has been captured", L" 나포됨" },
+        { " has been [captured", L" [나포됨]" },
+        { " has been boarded", L" 승선 완료" },
+        { " has been [boarded", L" [승선 완료]" },
+        { " has arrived", L" 도착" },
+    };
+    for (size_t i = 0; i < sizeof(kBeen)/sizeof(kBeen[0]); ++i) {
+        size_t pos = clean.find(kBeen[i].eng);
+        if (pos != std::string::npos && pos > 0) {
+            std::string subj = clean.substr(0, pos);
+            g_patOut = ReplaceShipPrefixKo(subj) + kBeen[i].ko;
+            return g_patOut.c_str();
+        }
+    }
+
+    // 3. "[<num> <craft>] from FG [<fg>] entering area at [<dist>] km"
+    //    or "<X> entering area at <dist> km"
+    {
+        size_t ea = clean.find(" entering area at ");
+        if (ea != std::string::npos && ea > 0) {
+            std::string subj = TrimSpaces(StripBrackets(clean.substr(0, ea)));
+            std::string rest = TrimSpaces(StripBrackets(clean.substr(ea + 18)));
+            size_t kmPos = rest.find(" km");
+            std::string dist = (kmPos != std::string::npos) ? TrimSpaces(rest.substr(0, kmPos)) : rest;
+            size_t fgPos = subj.find(" from FG ");
+            if (fgPos != std::string::npos) {
+                std::string left = TrimSpaces(subj.substr(0, fgPos));
+                std::string fg = TrimSpaces(subj.substr(fgPos + 9));
+                size_t sp = left.find(' ');
+                std::string num = (sp == std::string::npos) ? "" : left.substr(0, sp);
+                std::string name = (sp == std::string::npos) ? left : TrimSpaces(left.substr(sp + 1));
+                const wchar_t* nameKo = CraftNameKo(name);
+                g_patOut = Utf8ToWide(fg) + L" 편대 " + (nameKo ? std::wstring(nameKo) : Utf8ToWide(name));
+                if (!num.empty()) g_patOut += L" " + Utf8ToWide(num) + L"기";
+                g_patOut += L" 구역 진입 (" + Utf8ToWide(dist) + L" km)";
+                return g_patOut.c_str();
+            }
+            g_patOut = ReplaceShipPrefixKo(subj) + L" 구역 진입 (" + Utf8ToWide(dist) + L" km)";
+            return g_patOut.c_str();
+        }
+    }
+
+    // 4. "Bonus points awarded: <n>"
+    if (strncmp(clean.c_str(), "Bonus points awarded: ", 22) == 0) {
+        g_patOut = L"보너스 점수 획득: " + Utf8ToWide(clean.substr(22));
+        return g_patOut.c_str();
+    }
+
+    // 5. "Time accelerated to [<n>]X normal time"
+    if (strncmp(clean.c_str(), "Time accelerated to ", 20) == 0) {
+        std::string rest = StripBrackets(clean.substr(20));
+        size_t xp = rest.find('X');
+        std::string mult = (xp != std::string::npos) ? TrimSpaces(rest.substr(0, xp)) : rest;
+        g_patOut = L"시간 가속: " + Utf8ToWide(mult) + L"배";
+        return g_patOut.c_str();
+    }
+
+    // 6. "Brightness set to level [<n>]"
+    if (strncmp(clean.c_str(), "Brightness set to level ", 24) == 0) {
+        g_patOut = L"밝기 단계: " + Utf8ToWide(StripBrackets(clean.substr(24)));
+        return g_patOut.c_str();
+    }
+
+    // 7. "Message acknowledged: [<unit>] <status>"
+    if (strncmp(clean.c_str(), "Message acknowledged: ", 22) == 0) {
+        std::string rest = TrimSpaces(clean.substr(22));
+        size_t rb = rest.find(']');
+        if (rb != std::string::npos) {
+            std::string unit = rest.substr(0, rb + 1);
+            std::string status = TrimSpaces(rest.substr(rb + 1));
+            g_patOut = L"명령 수신: " + ReplaceShipPrefixKo(unit);
+            if (!status.empty()) g_patOut += L" " + ReplaceCallsignSuffixKo(status);
+            return g_patOut.c_str();
+        }
+        g_patOut = L"명령 수신: " + ReplaceShipPrefixKo(rest);
+        return g_patOut.c_str();
+    }
+
+    // 8. "[<unit>] reporting in: <status>"
+    {
+        size_t rp = clean.find(" reporting in: ");
+        if (rp != std::string::npos && rp > 0) {
+            std::string unit = clean.substr(0, rp);
+            std::string status = clean.substr(rp + 15);
+            g_patOut = ReplaceShipPrefixKo(unit) + L" 보고: " + ReplaceCallsignSuffixKo(status);
+            return g_patOut.c_str();
+        }
+    }
+
     return NULL;
 }
-
 
 static int g_lastMsgX = 0, g_lastMsgY = 0, g_lastMsgW = 0, g_lastMsgH = 0;
 
@@ -1121,7 +1324,7 @@ extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
             g_lastMsgX = xBefore; g_lastMsgY = y1;
             g_lastMsgW = (int)(w1 - xBefore) > (int)(w2 - xBefore) ? (int)(w1 - xBefore) : (int)(w2 - xBefore);
             g_lastMsgH = (int)(yBefore - y1) + 30;
-            g_msgSkipPtr = (char*)(s + len - 1);
+            g_msgSkipPtr = (char*)(s + strlen(s) - 1);
             static int g_2lineLogs = 0;
             if (g_2lineLogs < 20) { ++g_2lineLogs; LogMsg("[MSG2LINE] w=%d '%s'\n", totalW, s); }
             return 1;
@@ -1233,7 +1436,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v44 (dsound.dll proxy + alpha threshold text + two-line messages) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v45 (dsound.dll proxy + full STRINGS.DAT dynamic message patterns + 2-line skip fix) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
