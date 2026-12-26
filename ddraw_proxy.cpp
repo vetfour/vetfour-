@@ -479,7 +479,7 @@ static std::string NormalizeFmtTags(const char* s) {
 static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
     if (!s || !*s) { g_origDrawFmt(s, a2, a3); return; }
 
-    if (false && g_fmtLog && g_seenFmt.size() < 500) {
+    if (g_fmtLog && g_seenFmt.size() < 2000) {
         std::string k(s);
         if (g_seenFmt.find(k) == g_seenFmt.end()) {
             g_seenFmt[k] = 1;
@@ -949,7 +949,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v32 (dsound.dll proxy + DrawChar pointer watchdog) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v33 (dsound.dll proxy + fmt-string logging for flight messages) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
