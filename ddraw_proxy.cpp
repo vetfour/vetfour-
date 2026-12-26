@@ -316,14 +316,52 @@ static uint8_t g_trampMeasure[32];
 static FILE* g_flightLog = NULL;
 static std::unordered_map<std::string, int> g_seenFlight;
 
+static const std::wstring* LookupFlightDict(const char* s);
+static std::unordered_map<std::string, short> g_koMeasureCache;
+
+static short MeasureKoreanWidth(const std::wstring& ws, int rawH) {
+    int drawPx = rawH + 1;
+    if (drawPx < 9) drawPx = 9;
+    if (drawPx > 22) drawPx = 22;
+    if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
+    HFONT hf = GetKoreanFont(drawPx);
+    HGDIOBJ oldF = SelectObject(g_memDC, hf);
+    SIZE sz = {0, 0};
+    GetTextExtentPoint32W(g_memDC, ws.c_str(), (int)ws.size(), &sz);
+    SelectObject(g_memDC, oldF);
+    return (short)sz.cx;
+}
+
 static short __cdecl Hooked_FlightMeasure(const char* s) {
-    if (s && *s && g_flightLog && g_seenFlight.size() < 2000) {
-        std::string key(s);
-        if (key.size() >= 2 && key.size() <= 200 && g_seenFlight.find(key) == g_seenFlight.end()) {
-            g_seenFlight[key] = 1;
-            void* ra = _ReturnAddress();
-            fprintf(g_flightLog, "[RA=0x%08X] %s\n", (unsigned int)(uintptr_t)ra, key.c_str());
-            fflush(g_flightLog);
+    if (s && *s && g_origFlightMeasure) {
+        if (g_flightLog && g_seenFlight.size() < 4000) {
+            std::string key(s);
+            if (key.size() >= 2 && key.size() <= 200 && g_seenFlight.find(key) == g_seenFlight.end()) {
+                g_seenFlight[key] = 1;
+                void* ra = _ReturnAddress();
+                std::string out;
+                for (size_t i = 0; i < key.size(); ++i) {
+                    unsigned char c = (unsigned char)key[i];
+                    if (c >= 0x20 && c < 0x7F) out.push_back((char)c);
+                    else { char buf[8]; sprintf_s(buf, "\\x%02X", c); out += buf; }
+                }
+                fprintf(g_flightLog, "[RA=0x%08X] %s\n", (unsigned int)(uintptr_t)ra, out.c_str());
+                fflush(g_flightLog);
+            }
+        }
+        const std::wstring* ko = LookupFlightDict(s);
+        if (ko) {
+            int rawH = 10;
+            uint8_t* font = *(uint8_t**)0x00592648u;
+            uint16_t stride = *(uint16_t*)0x005926D2u;
+            if (font && stride > 0 && stride < 256) rawH = font[stride + 1];
+            if (rawH < 6 || rawH > 24) rawH = 10;
+            std::string ck = std::to_string(rawH) + "|" + std::string(s);
+            auto it = g_koMeasureCache.find(ck);
+            if (it != g_koMeasureCache.end()) return it->second;
+            short w = MeasureKoreanWidth(*ko, rawH);
+            g_koMeasureCache[ck] = w;
+            return w;
         }
     }
     return g_origFlightMeasure(s);
@@ -355,7 +393,7 @@ static void InstallFlightMeasureHook() {
     VirtualProtect(target, 9, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), target, 9);
 
-    LogMsg("[OK] Installed live in-flight string capture on FlightMeasureStr (0x%08X)!\n", ADDR_FLIGHT_MEASURE);
+    LogMsg("[OK] Installed flight measure hook (Korean width) on 0x%08X!\n", ADDR_FLIGHT_MEASURE);
 }
 
 static void ScanFlightFontXrefs() {
@@ -741,6 +779,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallHook();
             InstallFmtHook();
             InstallFlightDrawTextHook();
+            InstallFlightMeasureHook();
             // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -767,7 +806,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v26 (dsound.dll proxy + flight HUD Korean + debrief/control-tag lookup + HUDKO log) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v27 (dsound.dll proxy + flight HUD Korean + FlightMeasure Korean width hook) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
