@@ -561,8 +561,8 @@ static const std::wstring* LookupFlightDict(const char* s) {
 
 static bool RenderWideToFlight(const wchar_t* ws) {
     if (!ws || !*ws) return false;
-    uint32_t* lines = *(uint32_t**)ADDR_F_HUD_LINES16;   // pointer to table of scanline pointers
-    if (!lines || !lines[0]) return false;
+    uint32_t* lines = (uint32_t*)ADDR_F_HUD_LINES16;   // array of per-scanline pointers (480 entries)
+    if (!lines[0]) return false;
     short curX = *(short*)ADDR_F_HUD_CURSOR_X;
     short curY = *(short*)ADDR_F_HUD_CURSOR_Y;
     uint8_t colorIdx = *(uint8_t*)ADDR_F_HUD_COLOR;
@@ -634,10 +634,10 @@ static void __cdecl Hooked_FlightDrawText(const char* s) {
         uint32_t dc = *(uint32_t*)ADDR_F_HUD_DRAWCHAR;
         uint16_t stride = *(uint16_t*)ADDR_F_HUD_STRIDE;
         uint8_t* font = *(uint8_t**)ADDR_F_HUD_FONT;
-        uint32_t* lines = *(uint32_t**)ADDR_F_HUD_LINES16;
-        LogMsg("[FLIGHT] DrawCharFn=0x%08X screenW=%u stride=%u fontH=%u line0=0x%08X line240=0x%08X\n",
-               dc, *(uint32_t*)ADDR_F_SCREENW, stride, (font && stride < 256) ? font[stride + 1] : 0,
-               lines ? lines[0] : 0, lines ? lines[240] : 0);
+        uint32_t* lines = (uint32_t*)ADDR_F_HUD_LINES16;
+        LogMsg("[FLIGHT] DrawCharFn=0x%08X stride=%u fontH=%u line0=0x%08X line240=0x%08X line479=0x%08X\n",
+               dc, stride, (font && stride < 256) ? font[stride + 1] : 0,
+               lines[0], lines[240], lines[479]);
     }
 
     if (g_hudLog && g_seenHud.size() < 2000) {
@@ -651,7 +651,8 @@ static void __cdecl Hooked_FlightDrawText(const char* s) {
 
     // Only render when the active flight renderer is the 16-bit one (0x479430) and its
     // scanline table is live. Anything else falls straight through to the original code.
-    if (*(uint32_t*)ADDR_F_HUD_DRAWCHAR == 0x00479430u) {
+    uint32_t dcFn = *(uint32_t*)ADDR_F_HUD_DRAWCHAR;
+    if (dcFn == 0x00479430u || dcFn == 0x00479710u) {
         const std::wstring* ko = LookupFlightDict(s);
         if (ko && RenderWideToFlight(ko->c_str())) return;
     }
@@ -720,7 +721,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v22 (dsound.dll proxy + flight HUD DrawText hook) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v23 (dsound.dll proxy + flight HUD DrawText hook, fixed drawchar/table) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
