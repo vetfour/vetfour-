@@ -909,6 +909,50 @@ static DWORD WINAPI DrawCharWatchThread(LPVOID) {
     return 0;
 }
 
+
+// ---- v34: hook SetCursorXY (0x41D460) to log caller RA + coordinates ----
+#define ADDR_SETCURSOR 0x0041D460u
+typedef void (__cdecl *SetCursorFn)(short x, short y);
+static SetCursorFn g_origSetCursor = NULL;
+static uint8_t g_trampSetCursor[16];
+static std::unordered_map<uint32_t,int> g_seenSetCur;
+
+static void __cdecl Hooked_SetCursor(short x, short y) {
+    if (g_drawCharLog && g_seenSetCur.size() < 400) {
+        uint32_t ra = (uint32_t)(uintptr_t)_ReturnAddress();
+        if (g_seenSetCur.find(ra) == g_seenSetCur.end()) {
+            g_seenSetCur[ra] = 1;
+            fprintf(g_drawCharLog, "[CUR RA=0x%08X] x=%d y=%d\n", ra, x, y);
+            fflush(g_drawCharLog);
+        }
+    }
+    g_origSetCursor(x, y);
+}
+
+static void InstallSetCursorHook() {
+    uint8_t* target = (uint8_t*)ADDR_SETCURSOR;
+    static const uint8_t kExp[5] = {0x66, 0x8B, 0x44, 0x24, 0x08};
+    if (memcmp(target, kExp, 5) != 0) {
+        LogMsg("[ERR] Unexpected prologue at SetCursorXY (0x%08X)\n", ADDR_SETCURSOR);
+        return;
+    }
+    DWORD oldProt = 0;
+    VirtualProtect(g_trampSetCursor, sizeof(g_trampSetCursor), PAGE_EXECUTE_READWRITE, &oldProt);
+    memcpy(g_trampSetCursor, target, 5);
+    g_trampSetCursor[5] = 0xE9;
+    int32_t backRel = (int32_t)((target + 5) - (g_trampSetCursor + 10));
+    memcpy(g_trampSetCursor + 6, &backRel, 4);
+    g_origSetCursor = (SetCursorFn)(void*)g_trampSetCursor;
+
+    VirtualProtect(target, 5, PAGE_EXECUTE_READWRITE, &oldProt);
+    target[0] = 0xE9;
+    int32_t hookRel = (int32_t)((uint8_t*)Hooked_SetCursor - (target + 5));
+    memcpy(target + 1, &hookRel, 4);
+    VirtualProtect(target, 5, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, 5);
+    LogMsg("[OK] Hooked SetCursorXY 0x%08X\n", ADDR_SETCURSOR);
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -923,6 +967,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallFlightDrawCharHook();
             ScanTextRefsV31();
             CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
+            InstallSetCursorHook();
                         // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -949,7 +994,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v33 (dsound.dll proxy + fmt-string logging for flight messages) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v34 (dsound.dll proxy + SetCursorXY RA probe) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
