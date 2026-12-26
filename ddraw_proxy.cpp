@@ -957,12 +957,11 @@ static void InstallSetCursorHook() {
 static void DumpMsgRendererV35() {
     struct Range { uint32_t start; uint32_t len; };
     Range ranges[] = {
-        { 0x00456540u, 0x0600u },   // around [CUR RA=0x00456643 / 0x0045695E] message line
-        { 0x0041D700u, 0x0100u },   // RA 0x41D7A9 region
-        { 0x0042DD80u, 0x0100u },   // RA 0x42DDE3 region
+        { 0x00456380u, 0x01C0u },   // start of the message-line renderer (before 0x456540)
+        { 0x004568C0u, 0x0160u },   // neighbour (0x45695E etc.)
     };
     FILE* bf = NULL;
-    fopen_s(&bf, "tie95_msg_code.bin", "wb");
+    fopen_s(&bf, "tie95_msg_code2.bin", "wb");
     if (bf) {
         for (size_t i = 0; i < sizeof(ranges)/sizeof(ranges[0]); ++i) {
             fwrite(&ranges[i].start, 4, 1, bf);
@@ -970,7 +969,7 @@ static void DumpMsgRendererV35() {
             fwrite((void*)ranges[i].start, 1, ranges[i].len, bf);
         }
         fclose(bf);
-        LogMsg("[OK] Wrote tie95_msg_code.bin\n");
+        LogMsg("[OK] Wrote tie95_msg_code2.bin\n");
     }
 }
 
@@ -1016,7 +1015,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v35 (dsound.dll proxy + message renderer code dump) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v36 (dsound.dll proxy + message renderer function start dump) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
