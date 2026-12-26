@@ -611,6 +611,15 @@ static const std::wstring* LookupFlightDict(const char* s) {
     std::string raw(s);
     auto it = g_dict.find(raw);
     if (it != g_dict.end()) return &it->second;
+    {
+        size_t n = raw.size();
+        while (n > 1 && (raw[n-1] == '.' || raw[n-1] == '!' || raw[n-1] == '?')) --n;
+        if (n != raw.size()) {
+            std::string t(raw.data(), n);
+            auto jt = g_dict.find(t);
+            if (jt != g_dict.end()) return &jt->second;
+        }
+    }
 
     // variants: trailing spaces trimmed, tags normalised to [ ], tags stripped
     for (int mode = 0; mode < 4; ++mode) {
@@ -1186,7 +1195,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v42 (dsound.dll proxy + erase previous Korean message before new one) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v43 (dsound.dll proxy + punctuation-tolerant flight dict lookup + more dict) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
