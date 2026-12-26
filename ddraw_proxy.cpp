@@ -991,7 +991,9 @@ extern "C" int __cdecl MsgCharHook(int c, const char* nextPtr, int count) {
     }
     if (!ko) return 0;
     if (!RenderWideToFlight(ko->c_str())) return 0;
-    g_msgSkipPtr = (char*)(s + strlen(s));
+    size_t len = strlen(s);
+    if (len == 0) return 0;
+    g_msgSkipPtr = (char*)(s + len - 1);   // loop does inc esi after this, so land on the NUL
     static int g_msgHookLogs = 0;
     if (g_msgHookLogs < 30) { ++g_msgHookLogs; LogMsg("[MSGKO] '%s' -> ok\n", s); }
     return 1;
@@ -1090,7 +1092,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v37 (dsound.dll proxy + message-line Korean hook) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v38 (dsound.dll proxy + message-line Korean hook, skip pointer fix) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
