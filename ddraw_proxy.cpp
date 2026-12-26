@@ -1782,6 +1782,107 @@ static DWORD WINAPI WinmmHookThread(LPVOID) {
     return 0;
 }
 
+// ---- v53: log any MessageBoxA text the game shows (to capture the mysterious first-run popup) ----
+typedef int (WINAPI *MessageBoxAFn)(HWND, LPCSTR, LPCSTR, UINT);
+static MessageBoxAFn g_origMessageBoxA = NULL;
+
+static int WINAPI Hooked_MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType) {
+    LogMsg("[MSGBOX] cap='%s' text='%s'\n", lpCaption ? lpCaption : "", lpText ? lpText : "");
+    if (!g_origMessageBoxA) return 0;
+    return g_origMessageBoxA(hWnd, lpText, lpCaption, uType);
+}
+
+static DWORD WINAPI MsgBoxHookThread(LPVOID) {
+    for (int i = 0; i < 6000; ++i) {
+        HMODULE hUser = GetModuleHandleA("user32.dll");
+        if (hUser) {
+            void* fn = (void*)GetProcAddress(hUser, "MessageBoxA");
+            if (fn) {
+                int n = PatchPointerInModule(GetModuleHandleA(NULL), fn, (void*)Hooked_MessageBoxA, "MSGBOX-IAT");
+                if (n > 0) {
+                    g_origMessageBoxA = (MessageBoxAFn)fn;
+                    LogMsg("[MSGBOX] MessageBoxA hooked (%d slot)\n", n);
+                    return 0;
+                }
+            }
+        }
+        Sleep(5);
+    }
+    LogMsg("[MSGBOX] MessageBoxA slot not found\n");
+    return 0;
+}
+
+// ---- v54: find code that references the "You need a joystick" strings ----
+static void ScanJoystickMsgRefs() {
+    uint32_t needles[2] = { 0x004F4088u, 0x004F40B4u };   // "You need a joystick...", "Please check your joystick..."
+    const char* names[2] = { "NEEDJOY", "CHECKJOY" };
+    uint8_t* textStart = (uint8_t*)0x00401000u;
+    size_t textSize = 0x000DA860u;
+    for (int t = 0; t < 2; ++t) {
+        int hits = 0;
+        for (size_t i = 0; i + 4 <= textSize; ++i) {
+            uint32_t v; memcpy(&v, textStart + i, 4);
+            if (v == needles[t]) {
+                uint32_t va = (uint32_t)(uintptr_t)(textStart + i);
+                LogMsg("[JOYREF] %-8s at 0x%08X bytes:", names[t], va);
+                size_t a = (i >= 24) ? i - 24 : 0;
+                size_t b = (i + 40 <= textSize) ? i + 40 : textSize;
+                for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
+                LogMsg("\n");
+                if (++hits >= 6) break;
+            }
+        }
+        LogMsg("[JOYREF] %s hits=%d\n", names[t], hits);
+    }
+}
+
+// ---- v55: dump the joystick-required message routine and find its callers ----
+static void DumpJoyCodeV55() {
+    uint8_t* start = (uint8_t*)0x0049CC00u;
+    size_t len = 0x800;
+    FILE* f = NULL;
+    fopen_s(&f, "tie95_joycode.bin", "wb");
+    if (f) {
+        fwrite(start, 1, len, f);
+        fclose(f);
+        LogMsg("[JOYDUMP] wrote tie95_joycode.bin 0x%X bytes from 0x%08X\n", (unsigned)len, (uint32_t)(uintptr_t)start);
+    }
+    uint8_t* textStart = (uint8_t*)0x00401000u;
+    size_t textSize = 0x000DA860u;
+    int hits = 0;
+    for (size_t i = 0; i + 5 <= textSize; ++i) {
+        if (textStart[i] != 0xE8) continue;
+        int32_t rel; memcpy(&rel, textStart + i + 1, 4);
+        uint32_t tgt = (uint32_t)(uintptr_t)(textStart + i + 5) + (uint32_t)rel;
+        if (tgt >= 0x0049CC00u && tgt < 0x0049D400u) {
+            LogMsg("[JOYCALL] call at 0x%08X -> 0x%08X ; bytes:", (uint32_t)(uintptr_t)(textStart + i), tgt);
+            size_t a = (i >= 16) ? i - 16 : 0;
+            size_t b = (i + 28 <= textSize) ? i + 28 : textSize;
+            for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
+            LogMsg("\n");
+            if (++hits >= 24) break;
+        }
+    }
+    LogMsg("[JOYCALL] hits=%d\n", hits);
+}
+
+// ---- v56: dump the code around the callers (0x499800) and helper functions (0x49C800) ----
+static void DumpJoyCallersV56() {
+    struct { uint32_t va; size_t len; const char* name; } dumps[] = {
+        { 0x0049A000u, 0xA00u, "tie95_joycheck.bin" },
+        { 0x0048C400u, 0x300u, "tie95_joycd.bin" },
+    };
+    for (int i = 0; i < 2; ++i) {
+        FILE* f = NULL;
+        fopen_s(&f, dumps[i].name, "wb");
+        if (f) {
+            fwrite((void*)(uintptr_t)dumps[i].va, 1, dumps[i].len, f);
+            fclose(f);
+            LogMsg("[JOYDUMP2] wrote %s 0x%X bytes from 0x%08X\n", dumps[i].name, (unsigned)dumps[i].len, dumps[i].va);
+        }
+    }
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
