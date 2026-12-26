@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <string>
 #include <unordered_map>
+#include <vector>
 #include <intrin.h>
 #include <mmsystem.h>
 #include <dinput.h>
@@ -149,6 +150,7 @@ static const std::wstring* LookupDict(const char* s) {
             else { if (c >= 0x20) k.push_back((char)c); }
         }
         while (!k.empty() && (k.back() == ' ' || k.back() == '\r' || k.back() == '\n')) k.pop_back();
+        { size_t lead = 0; while (lead < k.size() && k[lead] == ' ') ++lead; if (lead) k.erase(0, lead); }
         if (!k.empty()) { auto jt = g_dict.find(k); if (jt != g_dict.end()) return &jt->second; }
     }
 
@@ -282,6 +284,102 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     DeleteObject(hbm);
 }
 
+
+// ---------------- v49: briefing line-fragment matching ----------------
+// The game word-wraps long .TIE briefing sentences and passes each screen line
+// separately to DrawFmt (e.g. "Our first step ... is " / "to load ... assembly.").
+// The dictionary holds whole sentences (sometimes with a junk prefix/suffix from
+// extraction), so we match a fragment as the prefix of a known sentence, draw the
+// whole Korean sentence wrapped ourselves, and swallow the remaining fragments.
+
+static std::string TrimBothStr(const std::string& in) {
+    size_t a = 0, b = in.size();
+    while (a < b && (unsigned char)in[a] <= ' ') ++a;
+    while (b > a && (unsigned char)in[b - 1] <= ' ') --b;
+    return in.substr(a, b - a);
+}
+static std::string NoBrkStr(const std::string& in) {
+    std::string o; o.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        char c = in[i];
+        if (c == '[' || c == ']' || (unsigned char)c == 0x02 || (unsigned char)c == 0x01) continue;
+        o.push_back(c);
+    }
+    return o;
+}
+static std::wstring g_prefKo;
+static std::string g_pendRemain;
+static bool g_pendActive = false;
+
+static const std::wstring* PrefixKoLookup(const char* s, std::string& restOut) {
+    std::string f = NoBrkStr(TrimBothStr(std::string(s ? s : "")));
+    if (f.size() < 10) return NULL;
+    const std::wstring* best = NULL; size_t bestLen = (size_t)-1; std::string bestRest;
+    for (auto& kv : g_dict) {
+        const std::string& k = kv.first;
+        size_t st = 0;
+        while (st < k.size() && (k[st] == ' ' || k[st] == '>' || k[st] == '\'' || k[st] == '"')) ++st;
+        std::string kn = NoBrkStr(k.substr(st));
+        if (kn.size() <= f.size()) continue;
+        if (kn.compare(0, f.size(), f) != 0) continue;
+        char nx = kn[f.size()];
+        if (!(nx == ' ' || nx == '.' || nx == ',' || nx == '!' || nx == '?' || nx == ':' || nx == ';' || nx == '\'' || nx == '"')) continue;
+        if (kn.size() < bestLen) { bestLen = kn.size(); best = &kv.second; bestRest = TrimBothStr(kn.substr(f.size())); }
+    }
+    if (!best) return NULL;
+    g_prefKo = *best;
+    while (!g_prefKo.empty()) {
+        wchar_t c = g_prefKo.back();
+        if (c == L'`' || c == L'>') { g_prefKo.pop_back(); continue; }
+        if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z')) { g_prefKo.pop_back(); continue; }
+        break;
+    }
+    restOut = bestRest;
+    return &g_prefKo;
+}
+
+static void RenderWrappedKo(const std::wstring& ws) {
+    short startX = *(short*)ADDR_CURSOR_X;
+    short startY = *(short*)ADDR_CURSOR_Y;
+    uint8_t* font = *(uint8_t**)ADDR_CUR_FONT_PTR;
+    int rawH = 14;
+    if (font) { int h = *(short*)(font + 0x0E); if (h > 0) rawH = h; }
+    int fontH = rawH; if (fontH < 8) fontH = 8; if (fontH > 22) fontH = 22;
+    int drawPx = (int)(fontH * 0.78 + 0.5); if (drawPx < 7) drawPx = 7;
+    int maxW = 620 - startX;
+    if (maxW < 80) maxW = 80;
+
+    HFONT hf = GetKoreanFont(drawPx);
+    HGDIOBJ oldF = SelectObject(g_memDC, hf);
+    std::vector<std::wstring> lines;
+    std::wstring cur;
+    size_t i = 0, n = ws.size();
+    while (i < n) {
+        size_t j = ws.find(L' ', i);
+        if (j == std::wstring::npos) j = n;
+        std::wstring word = ws.substr(i, j - i);
+        std::wstring cand = cur.empty() ? word : cur + L" " + word;
+        SIZE sz = {0, 0};
+        GetTextExtentPoint32W(g_memDC, cand.c_str(), (int)cand.size(), &sz);
+        if (sz.cx > maxW && !cur.empty()) { lines.push_back(cur); cur = word; }
+        else cur = cand;
+        i = j + 1;
+    }
+    if (!cur.empty()) lines.push_back(cur);
+    SelectObject(g_memDC, oldF);
+
+    int step = drawPx + 5;
+    for (size_t li = 0; li < lines.size(); ++li) {
+        *(short*)ADDR_CURSOR_X = startX;
+        *(short*)ADDR_CURSOR_Y = (short)(startY + (int)li * step);
+        RenderWideToFramebuffer(lines[li].c_str());
+    }
+    *(short*)ADDR_CURSOR_X = startX;
+    *(short*)ADDR_CURSOR_Y = startY;
+    static int nlogs = 0;
+    if (nlogs++ < 25) LogMsg("[FRAGKO] lines=%d x=%d y=%d '%ls'\n", (int)lines.size(), (int)startX, (int)startY, ws.c_str());
+}
+
 static FILE* g_dsLog = NULL;
 static std::unordered_map<std::string,int> g_seenDs;
 
@@ -311,6 +409,13 @@ static void __cdecl Hooked_DrawString(const char* s) {
     if (ko) {
         RenderWideToFramebuffer(ko->c_str());
         return;
+    }
+
+    // 1b) v49: fragment/title that is the prefix of a known sentence
+    {
+        std::string rest;
+        const std::wstring* pko = PrefixKoLookup(s, rest);
+        if (pko) { RenderWrappedKo(*pko); return; }
     }
 
     // 2) Direct UTF-8 Korean fallback
@@ -497,11 +602,35 @@ static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
     }
 
     std::string norm = NormalizeFmtTags(s);
+
+    // v49: if we already drew the whole sentence for a previous fragment, swallow the rest
+    if (g_pendActive) {
+        std::string g = TrimBothStr(NoBrkStr(norm));
+        if (!g.empty() && g_pendRemain.compare(0, g.size(), g) == 0) {
+            g_pendRemain = TrimBothStr(g_pendRemain.substr(g.size()));
+            if (g_pendRemain.empty()) g_pendActive = false;
+            static int sl = 0;
+            if (sl++ < 40) LogMsg("[FRAG] swallow '%s'\n", g.c_str());
+            return;
+        }
+        g_pendActive = false;
+    }
+
     const std::wstring* ko = LookupDict(norm.c_str());
     if (ko) {
         std::wstring disp = StripBrackets(*ko);
         RenderWideToFramebuffer(disp.c_str());
         return;
+    }
+    // v49: fragment is the prefix of a known whole sentence -> draw full Korean, wrap, swallow rest
+    {
+        std::string rest;
+        const std::wstring* pko = PrefixKoLookup(norm.c_str(), rest);
+        if (pko) {
+            RenderWrappedKo(*pko);
+            if (!rest.empty()) { g_pendRemain = rest; g_pendActive = true; }
+            return;
+        }
     }
     if (HasNonAscii(s)) {
         std::wstring ws = Utf8ToWide(s);
@@ -1606,10 +1735,12 @@ static DWORD WINAPI WinmmHookThread(LPVOID) {
     // (not from winmm.dll), so hook the TIE95 IAT slots pointing at MUSIC's exports.
     for (int i = 0; i < 60000; ++i) {
         HMODULE hMusic = GetModuleHandleA("MUSIC.dll");
+        if (i == 0 || i == 20 || i == 200 || i == 1500) LogMsg("[JOYDIAG] i=%d hMusic=%p\n", i, hMusic);
         if (hMusic) {
             void* f1 = (void*)GetProcAddress(hMusic, "joyGetNumDevs");
             void* f2 = (void*)GetProcAddress(hMusic, "joyGetDevCapsA");
             void* f3 = (void*)GetProcAddress(hMusic, "joyGetPosEx");
+            if (i < 3 || i == 200) LogMsg("[JOYDIAG] MUSIC exports: numdevs=%p caps=%p posex=%p\n", f1, f2, f3);
             HMODULE hMain = GetModuleHandleA(NULL);
             int n = 0;
             if (f1) n += PatchPointerInModule(hMain, f1, (void*)Hooked_JoyGetNumDevs, "JOY-IAT");
@@ -1672,7 +1803,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v48 (dsound.dll proxy + MUSIC.dll joyGet* filter via TIE95 IAT) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v49 (dsound.dll proxy + briefing fragment matcher + JOYDIAG) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
