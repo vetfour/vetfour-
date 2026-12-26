@@ -1669,6 +1669,21 @@ static void DumpMsgLogCode() {
 // ---- v74: dump Message Log renderer (0x0042E6C0..0x0042E8C0) hex bytes into log ----
 
 // ---- v75: dump 0x0041D6D0 (40B) + 0x0042EC90..0x0042EE20 (Message Log row drawer) ----
+
+// ---- v76: dump 0x00457280..0x00457520 (Message Log left msg x=1 + right timestamp x=593) ----
+static void DumpMsgLogExact() {
+    uint8_t* p = (uint8_t*)0x00457280u;
+    size_t n = 0x2A0;
+    LogMsg("[MLOG-EX] 0x00457280 len=0x%X\n", (unsigned)n);
+    for (size_t i = 0; i < n; i += 16) {
+        char buf[128];
+        int k = sprintf_s(buf, "%08X: ", (unsigned)(0x00457280u + i));
+        for (size_t j = 0; j < 16 && i + j < n; ++j)
+            k += sprintf_s(buf + k, sizeof(buf) - k, "%02X ", p[i + j]);
+        LogMsg("[MLOG-EX] %s\n", buf);
+    }
+}
+
 static void DumpMsgLogRowFn() {
     struct R { uint32_t addr; size_t len; const char* tag; };
     R rs[] = {
@@ -2297,7 +2312,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallFlightDrawCharHook();
             ScanTextRefsV31();
             CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
-            DumpMsgLogRowFn();
+            DumpMsgLogExact();
             DumpMsgRendererV35();
             InstallMsgCharHook();
             InstallSetCursorHook();
@@ -2327,7 +2342,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v75 (v70 + dump 0x41D6D0 & 0x42EC90 for Message Log hook) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v76 (v70 + dump 0x457280..0x457520 Message Log) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
