@@ -1672,7 +1672,7 @@ static void DumpMsgLogCode() {
 
 // ---- v76: dump 0x00457280..0x00457520 (Message Log left msg x=1 + right timestamp x=593) ----
 
-// ---- v77: Message Log (L key) Korean hook at 0x00457392 (push eax; call [0x5918E4]) ----
+// ---- v77: Message Log (L key) Korean hook at 0x00457393 (push eax; call [0x5918E4]) ----
 extern "C" { char* g_mlogSkipPtr = NULL; }
 extern "C" int __cdecl MsgLogCharHook(int c, const char* curPtr) {
     (void)c;
@@ -1716,7 +1716,7 @@ static void __declspec(naked) MsgLogCharStub() {
         mov esi, dword ptr [g_mlogSkipPtr]
         popfd
         push eax
-        mov eax, 0x00457399
+        mov eax, 0x0045739A
         jmp eax
     mlog_orig:
         popad
@@ -1725,16 +1725,16 @@ static void __declspec(naked) MsgLogCharStub() {
         mov edx, 0x005918E4
         mov eax, dword ptr [edx]
         call eax
-        mov eax, 0x00457399
+        mov eax, 0x0045739A
         jmp eax
     }
 }
 
 static void InstallMsgLogHook() {
-    uint8_t* target = (uint8_t*)0x00457392u;
+    uint8_t* target = (uint8_t*)0x00457393u;
     static const uint8_t kExp[7] = {0x50, 0xFF, 0x15, 0xE4, 0x18, 0x59, 0x00};
     if (memcmp(target, kExp, 7) != 0) {
-        LogMsg("[ERR] Unexpected bytes at Message Log char call 0x457392: %02X %02X %02X %02X %02X %02X %02X\n",
+        LogMsg("[ERR] Unexpected bytes at Message Log char call 0x457393: %02X %02X %02X %02X %02X %02X %02X\n",
                target[0], target[1], target[2], target[3], target[4], target[5], target[6]);
         return;
     }
@@ -1747,7 +1747,7 @@ static void InstallMsgLogHook() {
     target[6] = 0x90;
     VirtualProtect(target, 7, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), target, 7);
-    LogMsg("[OK] Installed Message Log Korean hook at 0x00457392!\n");
+    LogMsg("[OK] Installed Message Log Korean hook at 0x00457393!\n");
 }
 
 static void DumpMsgLogExact() {
@@ -2421,7 +2421,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v77 (v70 + Message Log L-key Korean hook at 0x457392) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v78 (v77 + fix 1-byte offset 0x457393/0x45739A) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
