@@ -361,6 +361,8 @@ static short __cdecl Hooked_FlightMeasure(const char* s) {
             if (it != g_koMeasureCache.end()) return it->second;
             short w = MeasureKoreanWidth(*ko, rawH);
             g_koMeasureCache[ck] = w;
+            static int g_measLogs = 0;
+            if (g_measLogs < 40) { ++g_measLogs; short enW = g_origFlightMeasure(s); LogMsg("[MEASURE] rawH=%d ko=%d en=%d '%s'\n", rawH, (int)w, (int)enW, s); }
             return w;
         }
     }
@@ -640,6 +642,8 @@ static bool RenderWideToFlight(const wchar_t* ws) {
     int wlen = (int)wcslen(ws);
     GetTextExtentPoint32W(g_memDC, ws, wlen, &sz);
     int bmpW = sz.cx + 4, bmpH = sz.cy + 4;
+    static int g_rendLogs = 0;
+    if (g_rendLogs < 40) { ++g_rendLogs; LogMsg("[RENDER] x=%d y=%d rawH=%d drawPx=%d w=%d h=%d\n", (int)curX, (int)curY, rawH, drawPx, (int)sz.cx, (int)sz.cy); }
     if (bmpW <= 4 || bmpH <= 4 || bmpW > 640 || bmpH > 80) { SelectObject(g_memDC, oldF); return false; }
 
     BITMAPINFO bmi = {};
@@ -770,6 +774,54 @@ static void DumpFlightCodeV24() {
     }
 }
 
+
+// ---- v28: direct FlightDrawChar (0x00479710) hook to find the message-line drawing path ----
+#define ADDR_FLIGHT_DRAWCHAR 0x00479710u
+typedef void (__cdecl *FlightDrawCharFn)(char c);
+static FlightDrawCharFn g_origFlightDrawChar = NULL;
+static uint8_t g_trampFlightDrawChar[32];
+static FILE* g_drawCharLog = NULL;
+static std::unordered_map<uint32_t, int> g_seenDrawCharRA;
+
+static void __cdecl Hooked_FlightDrawChar(char c) {
+    if (g_drawCharLog && g_seenDrawCharRA.size() < 500) {
+        uint32_t ra = (uint32_t)(uintptr_t)_ReturnAddress();
+        if (g_seenDrawCharRA.find(ra) == g_seenDrawCharRA.end()) {
+            g_seenDrawCharRA[ra] = 1;
+            fprintf(g_drawCharLog, "[DC RA=0x%08X] '%c' 0x%02X\n", ra, (c >= 32 && c < 127) ? c : '.', (unsigned char)c);
+            fflush(g_drawCharLog);
+        }
+    }
+    g_origFlightDrawChar(c);
+}
+
+static void InstallFlightDrawCharHook() {
+    uint8_t* target = (uint8_t*)ADDR_FLIGHT_DRAWCHAR;
+    static const uint8_t kExp[6] = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x2C};
+    if (memcmp(target, kExp, 6) != 0) {
+        LogMsg("[ERR] Unexpected prologue at FlightDrawChar (0x%08X)\n", ADDR_FLIGHT_DRAWCHAR);
+        return;
+    }
+    DWORD oldProt = 0;
+    VirtualProtect(g_trampFlightDrawChar, sizeof(g_trampFlightDrawChar), PAGE_EXECUTE_READWRITE, &oldProt);
+    memcpy(g_trampFlightDrawChar, target, 6);
+    g_trampFlightDrawChar[6] = 0xE9;
+    int32_t backRel = (int32_t)((target + 6) - (g_trampFlightDrawChar + 11));
+    memcpy(g_trampFlightDrawChar + 7, &backRel, 4);
+    g_origFlightDrawChar = (FlightDrawCharFn)(void*)g_trampFlightDrawChar;
+
+    VirtualProtect(target, 6, PAGE_EXECUTE_READWRITE, &oldProt);
+    target[0] = 0xE9;
+    int32_t hookRel = (int32_t)((uint8_t*)Hooked_FlightDrawChar - (target + 5));
+    memcpy(target + 1, &hookRel, 4);
+    target[5] = 0x90;
+    VirtualProtect(target, 6, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, 6);
+
+    fopen_s(&g_drawCharLog, "tie95_drawchar_ra.txt", "w");
+    LogMsg("[OK] Installed FlightDrawChar RA probe on 0x%08X!\n", ADDR_FLIGHT_DRAWCHAR);
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -780,6 +832,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallFmtHook();
             InstallFlightDrawTextHook();
             InstallFlightMeasureHook();
+            InstallFlightDrawCharHook();
             // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -806,7 +859,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v27 (dsound.dll proxy + flight HUD Korean + FlightMeasure Korean width hook) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v28 (dsound.dll proxy + flight HUD Korean + measure width + DrawChar RA probe) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
