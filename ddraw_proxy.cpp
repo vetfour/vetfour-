@@ -1911,9 +1911,9 @@ static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
         #define SW_SC(v) ((DWORD)(( (long)(v) < 0 ) ? ((long)(v) + 32768) : ( (long)(v) > 65535 ? 65535 : (long)(v) )))
         info->dwXpos = SW_SC(js.lX);
         info->dwYpos = SW_SC(js.lY);
-        info->dwZpos = SW_SC(js.lZ);
-        info->dwRpos = SW_SC(js.lRz);
-        info->dwUpos = SW_SC(js.rglSlider[0]);
+        info->dwZpos = SW_SC(js.rglSlider[0]);   // v64: SideWinder throttle is the slider; the game reads dwZpos
+        info->dwRpos = SW_SC(js.lRz);            // twist (rudder)
+        info->dwUpos = SW_SC(js.lZ);
         info->dwVpos = SW_SC(js.rglSlider[1]);
         DWORD bm = 0;
         for (int i = 0; i < 32; ++i) if (js.rgbButtons[i] & 0x80) bm |= (1u << i);
@@ -2107,7 +2107,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v63 (dsound.dll proxy + log SideWinder state changes incl. hat/throttle) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v64 (dsound.dll proxy + map slider0 throttle to dwZpos) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
