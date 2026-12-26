@@ -1809,6 +1809,36 @@ static DWORD WINAPI WinmmHookThread(LPVOID) {
     return 0;
 }
 
+// ---- v53: log any MessageBoxA text the game shows (to capture the mysterious first-run popup) ----
+typedef int (WINAPI *MessageBoxAFn)(HWND, LPCSTR, LPCSTR, UINT);
+static MessageBoxAFn g_origMessageBoxA = NULL;
+
+static int WINAPI Hooked_MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType) {
+    LogMsg("[MSGBOX] cap='%s' text='%s'\n", lpCaption ? lpCaption : "", lpText ? lpText : "");
+    if (!g_origMessageBoxA) return 0;
+    return g_origMessageBoxA(hWnd, lpText, lpCaption, uType);
+}
+
+static DWORD WINAPI MsgBoxHookThread(LPVOID) {
+    for (int i = 0; i < 6000; ++i) {
+        HMODULE hUser = GetModuleHandleA("user32.dll");
+        if (hUser) {
+            void* fn = (void*)GetProcAddress(hUser, "MessageBoxA");
+            if (fn) {
+                int n = PatchPointerInModule(GetModuleHandleA(NULL), fn, (void*)Hooked_MessageBoxA, "MSGBOX-IAT");
+                if (n > 0) {
+                    g_origMessageBoxA = (MessageBoxAFn)fn;
+                    LogMsg("[MSGBOX] MessageBoxA hooked (%d slot)\n", n);
+                    return 0;
+                }
+            }
+        }
+        Sleep(5);
+    }
+    LogMsg("[MSGBOX] MessageBoxA slot not found\n");
+    return 0;
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -1852,10 +1882,11 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v52 (dsound.dll proxy + inline hooks on MUSIC.dll joyGet* exports) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v53 (dsound.dll proxy + MessageBoxA logger to capture first-run popup text) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, MsgBoxHookThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
         if (g_log) { fclose(g_log); g_log = NULL; }
