@@ -280,10 +280,28 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     DeleteObject(hbm);
 }
 
+static FILE* g_dsLog = NULL;
+static std::unordered_map<std::string,int> g_seenDs;
+
 static void __cdecl Hooked_DrawString(const char* s) {
     if (!s || !*s) {
         g_origDrawString(s);
         return;
+    }
+
+    if (g_dsLog && g_seenDs.size() < 600) {
+        std::string k(s);
+        if (k.size() >= 2 && k.size() <= 200 && g_seenDs.find(k) == g_seenDs.end()) {
+            g_seenDs[k] = 1;
+            std::string out;
+            for (size_t i = 0; i < k.size(); ++i) {
+                unsigned char c = (unsigned char)k[i];
+                if (c >= 0x20 && c < 0x7F) out.push_back((char)c);
+                else { char buf[8]; sprintf_s(buf, "\\x%02X", c); out += buf; }
+            }
+            fprintf(g_dsLog, "%s\n", out.c_str());
+            fflush(g_dsLog);
+        }
     }
 
     // 1) Look up in external korean_dict.tsv (exact, then ignoring 1-3 trailing control chars)
@@ -822,17 +840,39 @@ static void InstallFlightDrawCharHook() {
     LogMsg("[OK] Installed FlightDrawChar RA probe on 0x%08X!\n", ADDR_FLIGHT_DRAWCHAR);
 }
 
+static void DumpCodeV29() {
+    struct Range { uint32_t start; uint32_t len; };
+    Range ranges[] = {
+        { 0x00415540u, 0x0120u },   // new DrawChar RA 0x004155BC
+        { 0x004585C0u, 0x0120u },   // new DrawChar RA 0x00458665
+        { 0x0042ED00u, 0x0080u },   // goals text caller (already known)
+    };
+    FILE* bf = NULL;
+    fopen_s(&bf, "tie95_flight_code3.bin", "wb");
+    if (bf) {
+        for (size_t i = 0; i < sizeof(ranges)/sizeof(ranges[0]); ++i) {
+            fwrite(&ranges[i].start, 4, 1, bf);
+            fwrite(&ranges[i].len, 4, 1, bf);
+            fwrite((void*)ranges[i].start, 1, ranges[i].len, bf);
+        }
+        fclose(bf);
+        LogMsg("[OK] Wrote tie95_flight_code3.bin\n");
+    }
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
     for (int i = 0; i < 100; ++i) {
         if (memcmp(target, kExpected, 7) == 0) {
             LoadDictionary();
+            fopen_s(&g_dsLog, "tie95_drawstring_log.txt", "w");
             InstallHook();
             InstallFmtHook();
             InstallFlightDrawTextHook();
             InstallFlightMeasureHook();
             InstallFlightDrawCharHook();
+            DumpCodeV29();
             // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -859,7 +899,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v28 (dsound.dll proxy + flight HUD Korean + measure width + DrawChar RA probe) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v29 (dsound.dll proxy + DrawString string log + RA site dump) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
