@@ -14,6 +14,8 @@
 #include <string>
 #include <unordered_map>
 #include <intrin.h>
+#include <mmsystem.h>
+#include <dinput.h>
 
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
@@ -186,29 +188,10 @@ static HFONT GetKoreanFont(int pxHeight) {
         g_fonts[pxHeight] = CreateFontW(
             -pxHeight, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
             HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Malgun Gothic"
+            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Malgun Gothic"
         );
     }
     return g_fonts[pxHeight];
-}
-
-// v46: slightly smaller Korean glyph size shared by draw & measure so widths always match.
-static inline int FlightDrawPx(int rawH) {
-    int drawPx = rawH;                 // was rawH + 1 (v27~v45)
-    if (drawPx < 9) drawPx = 9;
-    if (drawPx > 22) drawPx = 22;
-    return drawPx;
-}
-
-// v46: blend 16-bit RGB565 foreground over background with grayscale glyph coverage.
-static inline uint16_t Blend565(uint16_t bg, uint16_t fg, int a) {
-    if (a <= 0) return bg;
-    if (a >= 255) return fg;
-    int ia = 255 - a;
-    int r = (((fg >> 11) & 0x1F) * a + ((bg >> 11) & 0x1F) * ia) / 255;
-    int g = (((fg >> 5) & 0x3F) * a + ((bg >> 5) & 0x3F) * ia) / 255;
-    int b = ((fg & 0x1F) * a + (bg & 0x1F) * ia) / 255;
-    return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
 static bool HasNonAscii(const char* s) {
@@ -237,7 +220,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     int fontH = rawH;
     if (fontH < 8) fontH = 8;
     if (fontH > 22) fontH = 22;   // LFD font heights are 6/8/12/19/20
-    int drawPx = (int)(fontH * 0.75 + 0.5);   // v46: slightly smaller (was 0.82)
+    int drawPx = (int)(fontH * 0.82 + 0.5);
     if (drawPx < 7) drawPx = 7;
     static int g_sizeLogs = 0;
     if (g_sizeLogs < 24) {
@@ -288,13 +271,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
             if (dx < 0 || dx >= pitch) continue;
-            int a = (int)(srcRow[x] & 0xFF);
-            if (a < 8) continue;
-            // v46: 8-bit framebuffer is palette-indexed, so approximate grayscale AA
-            // with a 4x4 ordered dither instead of the old hard 0x66 cutoff.
-            static const uint8_t kBayer4x4[16] = { 0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5 };
-            int th = (int)kBayer4x4[((y & 3) << 2) | (x & 3)] * 16 + 8;
-            if (a >= th) dstRow[dx] = color;
+            if ((srcRow[x] & 0xFF) >= 0x66) dstRow[dx] = color;
         }
     }
 
@@ -363,7 +340,9 @@ static const std::wstring* LookupFlightDict(const char* s);
 static std::unordered_map<std::string, short> g_koMeasureCache;
 
 static short MeasureKoreanWidth(const std::wstring& ws, int rawH) {
-    int drawPx = FlightDrawPx(rawH);
+    int drawPx = rawH + 1;
+    if (drawPx < 9) drawPx = 9;
+    if (drawPx > 22) drawPx = 22;
     if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
     HFONT hf = GetKoreanFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
@@ -682,7 +661,9 @@ static bool RenderWideToFlight(const wchar_t* ws) {
     uint16_t stride = *(uint16_t*)ADDR_F_HUD_STRIDE;
     if (font && stride > 0 && stride < 256) rawH = font[stride + 1];
     if (rawH < 6 || rawH > 24) rawH = 10;
-    int drawPx = FlightDrawPx(rawH);
+    int drawPx = rawH + 1;
+    if (drawPx < 9) drawPx = 9;
+    if (drawPx > 22) drawPx = 22;
 
     HFONT hf = GetKoreanFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
@@ -719,8 +700,7 @@ static bool RenderWideToFlight(const wchar_t* ws) {
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
             if (dx < left || dx > right || dx < 0 || dx >= 640) continue;
-            int a = (int)(srcRow[x] & 0xFF);
-            if (a >= 8) row[dx] = Blend565(row[dx], px, a);   // v46: grayscale AA blend
+            if ((srcRow[x] & 0xFF) >= 0x66) row[dx] = px;
         }
     }
     *(short*)ADDR_F_HUD_CURSOR_X = (short)(curX + sz.cx);
@@ -1335,7 +1315,7 @@ extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
         }
         if (k > 0) {
             std::wstring l1(text, k), l2(text + k + 1);
-            short y1 = (short)(yBefore - 22);   // v46: tighter 2-line step for smaller font
+            short y1 = (short)(yBefore - 26);
             *(short*)ADDR_F_HUD_CURSOR_Y = y1;
             RenderWideToFlight(l1.c_str());
             short w1 = *(short*)ADDR_F_HUD_CURSOR_X;
@@ -1415,6 +1395,216 @@ static void InstallMsgCharHook() {
     LogMsg("[OK] Installed message-line Korean hook at 0x4565A1\n");
 }
 
+
+// ================= v47: hide Razer/Huntsman devices from the game's joystick list =================
+// The Huntsman keyboard exposes a HID game controller / virtual Xbox 360 pad. TIE95 grabs the
+// first joystick it finds and then ignores the real SideWinder. We filter those names out of
+// (1) DirectInput EnumDevices, and (2) the legacy WinMM joyGet* API used by MUSIC.dll.
+
+static bool StrHasWord(const char* s, const char* w) {
+    if (!s || !w) return false;
+    char low[256]; int k = 0;
+    for (; s[k] && k < 255; ++k) {
+        char c = s[k];
+        if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+        low[k] = c;
+    }
+    low[k] = 0;
+    return strstr(low, w) != NULL;
+}
+
+static bool IsRazerVirtualName(const char* a, const char* b) {
+    if (StrHasWord(a, "sidewinder") || StrHasWord(b, "sidewinder")) return false;
+    return StrHasWord(a, "razer") || StrHasWord(b, "razer") ||
+           StrHasWord(a, "huntsman") || StrHasWord(b, "huntsman") ||
+           StrHasWord(a, "xbox 360") || StrHasWord(b, "xbox 360");
+}
+
+// ---- DirectInput (TIE95.EXE imports DirectInputCreateA from DINPUT.dll) ----
+typedef HRESULT (WINAPI *DirectInputCreateAFn)(HINSTANCE, DWORD, void**, void*);
+static DirectInputCreateAFn g_orig_DirectInputCreateA = NULL;
+static void* g_diVtable[8] = {0};
+static void* g_orig_DiEnum = NULL;
+static bool g_diVtHookDone = false;
+
+struct DiEnumCtx { void* cb; void* ref; };
+
+static BOOL CALLBACK DiEnumFilterCb(LPCDIDEVICEINSTANCEA inst, LPVOID ref) {
+    if (!inst) return DIENUM_CONTINUE;
+    DiEnumCtx* ctx = (DiEnumCtx*)ref;
+    bool skip = IsRazerVirtualName(inst->tszInstanceName, inst->tszProductName);
+    LogMsg("[DI-ENUM] type=0x%08X name='%s' product='%s'%s\n",
+           inst->dwDevType, inst->tszInstanceName, inst->tszProductName, skip ? "  -> SKIP" : "");
+    if (skip) return DIENUM_CONTINUE;
+    if (ctx && ctx->cb) return ((LPDIENUMDEVICESCALLBACKA)ctx->cb)(inst, ctx->ref);
+    return DIENUM_CONTINUE;
+}
+
+static HRESULT STDMETHODCALLTYPE Hooked_DiEnumDevices(void* self, DWORD devType, LPDIENUMDEVICESCALLBACKA cb, LPVOID ref, DWORD flags) {
+    DiEnumCtx ctx = { (void*)cb, ref };
+    LogMsg("[DI] EnumDevices type=0x%08X flags=0x%08X\n", devType, flags);
+    if (!g_orig_DiEnum) return E_FAIL;
+    return ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPDIENUMDEVICESCALLBACKA, LPVOID, DWORD))g_orig_DiEnum)(self, devType, DiEnumFilterCb, &ctx, flags);
+}
+
+static void HookDirectInputObject(void* obj) {
+    if (!obj || g_diVtHookDone) return;
+    void** vt = *(void***)obj;
+    if (!vt) return;
+    memcpy(g_diVtable, vt, sizeof(g_diVtable));
+    g_orig_DiEnum = g_diVtable[4];          // IDirectInput::EnumDevices
+    g_diVtable[4] = (void*)Hooked_DiEnumDevices;
+    DWORD oldProt = 0;
+    if (VirtualProtect(obj, sizeof(void*), PAGE_READWRITE, &oldProt)) {
+        *(void***)obj = g_diVtable;
+        VirtualProtect(obj, sizeof(void*), oldProt, &oldProt);
+        g_diVtHookDone = true;
+        LogMsg("[DI] IDirectInput vtable hooked (orig EnumDevices=%p)\n", g_orig_DiEnum);
+    }
+}
+
+static HRESULT WINAPI Hooked_DirectInputCreateA(HINSTANCE hinst, DWORD ver, void** ppDI, void* outer) {
+    if (!g_orig_DirectInputCreateA) return E_FAIL;
+    HRESULT hr = g_orig_DirectInputCreateA(hinst, ver, ppDI, outer);
+    LogMsg("[DI] DirectInputCreateA ver=0x%08X hr=0x%08X ptr=%p\n", ver, (unsigned)hr, ppDI ? *ppDI : NULL);
+    if (SUCCEEDED(hr) && ppDI && *ppDI) HookDirectInputObject(*ppDI);
+    return hr;
+}
+
+// Scan a loaded module's committed readable pages for a dword equal to oldPtr and replace it.
+static int PatchPointerInModule(HMODULE hMod, void* oldPtr, void* newPtr, const char* tag) {
+    if (!hMod || !oldPtr) return -1;
+    uint8_t* base = (uint8_t*)hMod;
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return -1;
+    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE) return -1;
+    uint8_t* end = base + nt->OptionalHeader.SizeOfImage;
+    int patched = 0;
+    uint8_t* p = base;
+    while (p < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(p, &mbi, sizeof(mbi))) break;
+        uint8_t* regionEnd = (uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+        if (regionEnd > end) regionEnd = end;
+        if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+            for (uint8_t* q = p; q + 4 <= regionEnd; q += 4) {
+                if (*(uint32_t*)q == (uint32_t)(uintptr_t)oldPtr) {
+                    DWORD oldProt = 0;
+                    if (VirtualProtect(q, 4, PAGE_READWRITE, &oldProt)) {
+                        *(uint32_t*)q = (uint32_t)(uintptr_t)newPtr;
+                        VirtualProtect(q, 4, oldProt, &oldProt);
+                        ++patched;
+                        LogMsg("[%s] patched slot 0x%08X\n", tag, (uint32_t)(uintptr_t)q);
+                    }
+                }
+            }
+        }
+        p = regionEnd;
+    }
+    return patched;
+}
+
+static DWORD WINAPI DiHookThread(LPVOID) {
+    for (int i = 0; i < 30000; ++i) {
+        HMODULE h = GetModuleHandleA("dinput.dll");
+        if (h) {
+            void* fn = (void*)GetProcAddress(h, "DirectInputCreateA");
+            if (fn) {
+                int n = PatchPointerInModule(GetModuleHandleA(NULL), fn, (void*)Hooked_DirectInputCreateA, "DI-IAT");
+                if (n > 0) {
+                    g_orig_DirectInputCreateA = (DirectInputCreateAFn)fn;
+                    LogMsg("[DI] IAT hook installed (%d slot)\n", n);
+                    return 0;
+                }
+            }
+        }
+        Sleep(2);
+    }
+    LogMsg("[DI] timeout: DirectInputCreateA IAT slot not found\n");
+    return 0;
+}
+
+// ---- WinMM joystick API (MUSIC.dll imports joyGetNumDevs / joyGetDevCapsA / joyGetPosEx) ----
+typedef UINT (WINAPI *JoyNumDevsFn)(void);
+typedef MMRESULT (WINAPI *JoyDevCapsAFn)(UINT, LPJOYCAPSA, UINT);
+typedef MMRESULT (WINAPI *JoyPosExFn)(UINT, LPJOYINFOEX);
+static JoyNumDevsFn g_orig_joyGetNumDevs = NULL;
+static JoyDevCapsAFn g_orig_joyGetDevCapsA = NULL;
+static JoyPosExFn g_orig_joyGetPosEx = NULL;
+static UINT g_joyReal[16];
+static int g_joyRealCount = 0;
+static bool g_joyMapInit = false;
+
+static void BuildJoyMap() {
+    if (g_joyMapInit || !g_orig_joyGetDevCapsA) return;
+    g_joyMapInit = true;
+    UINT total = g_orig_joyGetNumDevs ? g_orig_joyGetNumDevs() : 0;
+    if (total > 16) total = 16;
+    for (UINT i = 0; i < total; ++i) {
+        JOYCAPSA caps; memset(&caps, 0, sizeof(caps));
+        if (g_orig_joyGetDevCapsA(i, &caps, sizeof(caps)) == JOYERR_NOERROR) {
+            bool skip = IsRazerVirtualName(caps.szPname, NULL);
+            LogMsg("[WINMM] id=%u name='%s'%s\n", i, caps.szPname, skip ? "  -> SKIP" : "");
+            if (!skip && g_joyRealCount < 16) g_joyReal[g_joyRealCount++] = i;
+        }
+    }
+    if (g_joyRealCount == 0) g_joyMapInit = false;   // no real pad found yet: keep identity mapping
+}
+
+static UINT WINAPI Hooked_JoyGetNumDevs(void) {
+    if (!g_orig_joyGetNumDevs) return 0;
+    UINT real = g_orig_joyGetNumDevs();
+    BuildJoyMap();
+    LogMsg("[WINMM] joyGetNumDevs real=%u filtered=%d\n", real, g_joyRealCount);
+    return g_joyRealCount > 0 ? (UINT)g_joyRealCount : real;
+}
+
+static MMRESULT WINAPI Hooked_JoyGetDevCapsA(UINT id, LPJOYCAPSA caps, UINT cb) {
+    if (!g_orig_joyGetDevCapsA) return JOYERR_PARMS;
+    BuildJoyMap();
+    UINT realId = id;
+    if (g_joyRealCount > 0) realId = (id < (UINT)g_joyRealCount) ? g_joyReal[id] : 0xFFFF;
+    if (realId == 0xFFFF) return JOYERR_PARMS;
+    LogMsg("[WINMM] joyGetDevCapsA id=%u -> real=%u\n", id, realId);
+    return g_orig_joyGetDevCapsA(realId, caps, cb);
+}
+
+static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
+    if (!g_orig_joyGetPosEx) return JOYERR_PARMS;
+    BuildJoyMap();
+    UINT realId = id;
+    if (g_joyRealCount > 0) realId = (id < (UINT)g_joyRealCount) ? g_joyReal[id] : 0xFFFF;
+    if (realId == 0xFFFF) return JOYERR_PARMS;
+    return g_orig_joyGetPosEx(realId, info);
+}
+
+static DWORD WINAPI WinmmHookThread(LPVOID) {
+    for (int i = 0; i < 30000; ++i) {
+        HMODULE hMusic = GetModuleHandleA("MUSIC.dll");
+        HMODULE hWinmm = GetModuleHandleA("winmm.dll");
+        if (hMusic && hWinmm) {
+            void* f1 = (void*)GetProcAddress(hWinmm, "joyGetNumDevs");
+            void* f2 = (void*)GetProcAddress(hWinmm, "joyGetDevCapsA");
+            void* f3 = (void*)GetProcAddress(hWinmm, "joyGetPosEx");
+            int n = 0;
+            if (f1) n += PatchPointerInModule(hMusic, f1, (void*)Hooked_JoyGetNumDevs, "WINMM-IAT");
+            if (f2) n += PatchPointerInModule(hMusic, f2, (void*)Hooked_JoyGetDevCapsA, "WINMM-IAT");
+            if (f3) n += PatchPointerInModule(hMusic, f3, (void*)Hooked_JoyGetPosEx, "WINMM-IAT");
+            if (n > 0) {
+                g_orig_joyGetNumDevs = (JoyNumDevsFn)f1;
+                g_orig_joyGetDevCapsA = (JoyDevCapsAFn)f2;
+                g_orig_joyGetPosEx = (JoyPosExFn)f3;
+                LogMsg("[WINMM] MUSIC.dll IAT hooked (%d slots)\n", n);
+                return 0;
+            }
+        }
+        Sleep(2);
+    }
+    LogMsg("[WINMM] timeout: MUSIC.dll joy* IAT slots not found\n");
+    return 0;
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -1458,8 +1648,10 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v46 (dsound.dll proxy + grayscale AA / smooth blend + slightly smaller Korean font) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v47 (dsound.dll proxy + DirectInput/WinMM joystick filter: hide Razer/Huntsman pads) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
         if (g_log) { fclose(g_log); g_log = NULL; }
