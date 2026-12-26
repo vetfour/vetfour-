@@ -635,9 +635,13 @@ static void __cdecl Hooked_FlightDrawText(const char* s) {
         uint16_t stride = *(uint16_t*)ADDR_F_HUD_STRIDE;
         uint8_t* font = *(uint8_t**)ADDR_F_HUD_FONT;
         uint32_t* lines = (uint32_t*)ADDR_F_HUD_LINES16;
-        LogMsg("[FLIGHT] DrawCharFn=0x%08X stride=%u fontH=%u line0=0x%08X line240=0x%08X line479=0x%08X\n",
+        LogMsg("[FLIGHT] DrawCharFn=0x%08X stride=%u fontH=%u line0=0x%08X line1=0x%08X line100=0x%08X line240=0x%08X line479=0x%08X\n",
                dc, stride, (font && stride < 256) ? font[stride + 1] : 0,
-               lines[0], lines[240], lines[479]);
+               lines[0], lines[1], lines[100], lines[240], lines[479]);
+        LogMsg("[FLIGHT2] 4eb744=0x%08X 4f2ac4=0x%08X 4f2ad0=0x%08X 58a280=0x%08X 6b0de0=0x%08X 6b0dd2=0x%04X 4eb740=0x%08X\n",
+               *(uint32_t*)0x004EB744u, *(uint32_t*)0x004F2AC4u, *(uint32_t*)0x004F2AD0u,
+               *(uint32_t*)0x0058A280u, *(uint32_t*)0x006B0DE0u, *(uint16_t*)0x006B0DD2u, *(uint32_t*)0x004EB740u);
+        DumpFlightCodeV24();
     }
 
     if (g_hudLog && g_seenHud.size() < 2000) {
@@ -686,6 +690,27 @@ static void InstallFlightDrawTextHook() {
     LogMsg("[OK] Installed flight HUD Hooked_FlightDrawText on 0x%08X!\n", ADDR_FLIGHT_DRAWTEXT);
 }
 
+
+static void DumpFlightCodeV24() {
+    struct Range { uint32_t start; uint32_t len; };
+    Range ranges[] = {
+        { 0x00479900u, 0x0400u },   // rest of 0x479710 (pixel write loop) + 0x4799xx
+        { 0x00479A80u, 0x0300u },   // tail of 0x479710 / neighbour fn
+        { 0x00479C00u, 0x0100u },   // helpers called by drawchar
+    };
+    FILE* bf = NULL;
+    fopen_s(&bf, "tie95_flight_code2.bin", "wb");
+    if (bf) {
+        for (size_t i = 0; i < sizeof(ranges)/sizeof(ranges[0]); ++i) {
+            fwrite(&ranges[i].start, 4, 1, bf);
+            fwrite(&ranges[i].len, 4, 1, bf);
+            fwrite((void*)ranges[i].start, 1, ranges[i].len, bf);
+        }
+        fclose(bf);
+        LogMsg("[OK] Wrote tie95_flight_code2.bin\n");
+    }
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -721,7 +746,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v23 (dsound.dll proxy + flight HUD DrawText hook, fixed drawchar/table) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v24 (dsound.dll proxy + flight HUD hook + scanline table diagnostics) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
