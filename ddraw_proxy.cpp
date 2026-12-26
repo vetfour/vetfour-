@@ -1026,7 +1026,8 @@ nothandled:
         popad
         popfd
         push eax
-        mov eax, dword ptr [0x5918E4]
+        mov edx, 0x005918E4
+        mov eax, dword ptr [edx]
         call eax
         mov eax, 0x004565A8
         jmp eax
@@ -1094,7 +1095,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v39 (dsound.dll proxy + message-line Korean hook, curPtr fix + call log) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v40 (dsound.dll proxy + message-line Korean hook, asm call fix) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
