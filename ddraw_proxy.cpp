@@ -479,10 +479,17 @@ static const std::wstring* LookupFlightDict(const char* s);
 static const std::wstring* LookupGoalPattern(const char* s);
 static std::unordered_map<std::string, short> g_koMeasureCache;
 
-static short MeasureKoreanWidth(const std::wstring& ws, int rawH) {
-    int drawPx = rawH;                        // v48: was rawH + 1
+static int FlightDrawPx(int rawH) {
+    // Malgun Gothic renders ~1.4x taller in cell height (sz.cy=30 when drawPx=21).
+    // Scale rawH >= 16 down so Korean glyphs fit the 21px line with no bottom clipping.
+    int drawPx = (rawH >= 16) ? (rawH * 72 / 100) : rawH;
     if (drawPx < 9) drawPx = 9;
     if (drawPx > 22) drawPx = 22;
+    return drawPx;
+}
+
+static short MeasureKoreanWidth(const std::wstring& ws, int rawH) {
+    int drawPx = FlightDrawPx(rawH);
     if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
     HFONT hf = GetKoreanFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
@@ -769,7 +776,9 @@ static const std::wstring* LookupGoalPattern(const char* s) {
     std::string st(s);
     // Trim trailing spaces for matching while remembering whether trailing space existed
     bool trailSp = (!st.empty() && st.back() == ' ');
+    bool leadSp = (!st.empty() && st.front() == ' ');
     std::string t = st;
+    while (!t.empty() && t.front() == ' ') t.erase(t.begin());
     while (!t.empty() && t.back() == ' ') t.pop_back();
     if (t.empty()) return NULL;
 
@@ -785,6 +794,35 @@ static const std::wstring* LookupGoalPattern(const char* s) {
     }
 
     // Full dynamic suffixes in Mission Goals: "<Name> has arrived.", "<Name> was destroyed." etc.
+    static const struct { const char* eng; const wchar_t* ko; } kGoalExact[] = {
+        { "has arrived.",    L"도착했다." },
+        { "has arrived",     L"도착했다" },
+        { "was destroyed.",  L"파괴되었다." },
+        { "was destroyed",   L"파괴되었다" },
+        { "was captured.",   L"나포되었다." },
+        { "was captured",    L"나포되었다" },
+        { "was inspected.",  L"검문되었다." },
+        { "was inspected",   L"검문되었다" },
+        { "was disabled.",   L"무력화되었다." },
+        { "was disabled",    L"무력화되었다" },
+        { "was boarded.",    L"승선되었다." },
+        { "was boarded",     L"승선되었다" },
+        { "has survived.",   L"생존했다." },
+        { "destroyed.",      L"파괴되었다." },
+        { "captured.",       L"나포되었다." },
+        { "inspected.",      L"검문되었다." },
+        { "disabled.",       L"무력화되었다." },
+        { "boarded.",        L"승선되었다." },
+        { "survived.",       L"생존했다." },
+        { "arrived.",        L"도착했다." },
+    };
+    for (size_t i = 0; i < sizeof(kGoalExact) / sizeof(kGoalExact[0]); ++i) {
+        if (t == kGoalExact[i].eng) {
+            g_goalPatOut = (leadSp ? L" " : L"") + std::wstring(kGoalExact[i].ko) + (trailSp ? L" " : L"");
+            return &g_goalPatOut;
+        }
+    }
+
     static const struct { const char* eng; const wchar_t* ko; } kGoalSuf[] = {
         { " has arrived.", L" 도착했다." },
         { " has arrived",  L" 도착했다" },
@@ -810,7 +848,7 @@ static const std::wstring* LookupGoalPattern(const char* s) {
             if (strcmp(kGoalSuf[i].eng, " has") == 0 || strcmp(kGoalSuf[i].eng, " was") == 0) {
                 if (name.size() > 24 || name.find(' ') != std::string::npos) continue;
             }
-            g_goalPatOut = Utf8ToWide(name) + kGoalSuf[i].ko;
+            g_goalPatOut = (leadSp ? L" " : L"") + Utf8ToWide(name) + kGoalSuf[i].ko + (trailSp ? L" " : L"");
             return &g_goalPatOut;
         }
     }
@@ -870,9 +908,7 @@ static bool RenderWideToFlight(const wchar_t* ws) {
     uint16_t stride = *(uint16_t*)ADDR_F_HUD_STRIDE;
     if (font && stride > 0 && stride < 256) rawH = font[stride + 1];
     if (rawH < 6 || rawH > 24) rawH = 10;
-    int drawPx = rawH;                        // v48: was rawH + 1
-    if (drawPx < 9) drawPx = 9;
-    if (drawPx > 22) drawPx = 22;
+    int drawPx = FlightDrawPx(rawH);
 
     HFONT hf = GetKoreanFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
@@ -1540,7 +1576,7 @@ extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
         }
         if (k > 0) {
             std::wstring l1(text, k), l2(text + k + 1);
-            short y1 = (short)(yBefore - 26);
+            short y1 = (short)(yBefore - 22);
             *(short*)ADDR_F_HUD_CURSOR_Y = y1;
             RenderWideToFlight(l1.c_str());
             short w1 = *(short*)ADDR_F_HUD_CURSOR_X;
@@ -2180,7 +2216,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v69 (Mission Goals patterns + Briefing overlap guard) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v70 (Fit font height to 21px + exact Mission Goals verbs) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
