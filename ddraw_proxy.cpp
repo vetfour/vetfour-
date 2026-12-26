@@ -196,6 +196,23 @@ static HFONT GetKoreanFont(int pxHeight) {
     return g_fonts[pxHeight];
 }
 
+// v79: Separate crisp pixel-friendly font for 8-bit 320x200 briefing screens.
+// Malgun Gothic Bold at 9px fuses Hangul strokes; Dotum Normal at 11px keeps gaps open.
+static HFONT g_briefFonts[64];
+static HFONT GetBriefingFont(int pxHeight) {
+    if (pxHeight < 9) pxHeight = 9;
+    if (pxHeight > 36) pxHeight = 36;
+    if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
+    if (!g_briefFonts[pxHeight]) {
+        g_briefFonts[pxHeight] = CreateFontW(
+            -pxHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Dotum"
+        );
+    }
+    return g_briefFonts[pxHeight];
+}
+
 static bool HasNonAscii(const char* s) {
     while (*s) {
         if ((unsigned char)*s >= 0x80) return true;
@@ -222,15 +239,15 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     int fontH = rawH;
     if (fontH < 8) fontH = 8;
     if (fontH > 22) fontH = 22;   // LFD font heights are 6/8/12/19/20
-    int drawPx = (int)(fontH * 0.78 + 0.5);   // v48: slightly smaller (v45 crisp rendering)
-    if (drawPx < 7) drawPx = 7;
+    int drawPx = (int)(fontH * 0.92 + 0.5);   // v79: 11px Dotum Normal for crisp 8-bit briefing
+    if (drawPx < 10) drawPx = 10;
     static int g_sizeLogs = 0;
     if (g_sizeLogs < 24) {
         ++g_sizeLogs;
         LogMsg("[FONT] raw=%d clamped=%d draw=%d\n", rawH, fontH, drawPx);
     }
 
-    HFONT hf = GetKoreanFont(drawPx);
+    HFONT hf = GetBriefingFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
 
     SIZE sz = {0, 0};
@@ -369,11 +386,11 @@ static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
     int rawH = 14;
     if (font) { int h = *(short*)(font + 0x0E); if (h > 0) rawH = h; }
     int fontH = rawH; if (fontH < 8) fontH = 8; if (fontH > 22) fontH = 22;
-    int drawPx = (int)(fontH * 0.78 + 0.5); if (drawPx < 7) drawPx = 7;
+    int drawPx = (int)(fontH * 0.92 + 0.5); if (drawPx < 10) drawPx = 10;
     int maxW = 620 - startX;
     if (maxW < 80) maxW = 80;
 
-    HFONT hf = GetKoreanFont(drawPx);
+    HFONT hf = GetBriefingFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
     std::vector<std::wstring> lines;
     std::wstring cur;
@@ -1404,12 +1421,30 @@ static const wchar_t* TranslateMessagePattern(const char* s) {
         { " has been boarded", L" 승선 완료" },
         { " has been [boarded", L" [승선 완료]" },
         { " has arrived", L" 도착" },
+        { " has entered hyperspace", L" 하이퍼스페이스 진입" },
+        { " has left the area", L" 구역 이탈" },
+        { " has escaped", L" 탈출" },
+        { " is under attack", L" 공격받는 중" },
+        { " is being boarded", L" 승선 진행 중" },
     };
     for (size_t i = 0; i < sizeof(kBeen)/sizeof(kBeen[0]); ++i) {
         size_t pos = clean.find(kBeen[i].eng);
         if (pos != std::string::npos && pos > 0) {
             std::string subj = clean.substr(0, pos);
             g_patOut = ReplaceShipPrefixKo(subj) + kBeen[i].ko;
+            return g_patOut.c_str();
+        }
+    }
+
+    // 2b. "<X> has docked with [<Y>]" (or without brackets)
+    {
+        size_t dp = clean.find(" has docked with ");
+        if (dp != std::string::npos && dp > 0) {
+            std::string subj = clean.substr(0, dp);
+            std::string target = TrimSpaces(clean.substr(dp + 17));
+            if (!target.empty() && target.front() == '[') target.erase(target.begin());
+            if (!target.empty() && target.back() == ']') target.pop_back();
+            g_patOut = ReplaceShipPrefixKo(subj) + L" 도킹 완료: " + ReplaceShipPrefixKo(target);
             return g_patOut.c_str();
         }
     }
@@ -2421,7 +2456,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v78 (v77 + fix 1-byte offset 0x457393/0x45739A) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v79 (v78 + Dotum Normal 11px briefing + docked/hyperspace patterns) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
