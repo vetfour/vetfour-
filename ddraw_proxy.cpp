@@ -220,7 +220,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     int fontH = rawH;
     if (fontH < 8) fontH = 8;
     if (fontH > 22) fontH = 22;   // LFD font heights are 6/8/12/19/20
-    int drawPx = (int)(fontH * 0.82 + 0.5);
+    int drawPx = (int)(fontH * 0.78 + 0.5);   // v48: slightly smaller (v45 crisp rendering)
     if (drawPx < 7) drawPx = 7;
     static int g_sizeLogs = 0;
     if (g_sizeLogs < 24) {
@@ -340,7 +340,7 @@ static const std::wstring* LookupFlightDict(const char* s);
 static std::unordered_map<std::string, short> g_koMeasureCache;
 
 static short MeasureKoreanWidth(const std::wstring& ws, int rawH) {
-    int drawPx = rawH + 1;
+    int drawPx = rawH;                        // v48: was rawH + 1
     if (drawPx < 9) drawPx = 9;
     if (drawPx > 22) drawPx = 22;
     if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
@@ -661,7 +661,7 @@ static bool RenderWideToFlight(const wchar_t* ws) {
     uint16_t stride = *(uint16_t*)ADDR_F_HUD_STRIDE;
     if (font && stride > 0 && stride < 256) rawH = font[stride + 1];
     if (rawH < 6 || rawH > 24) rawH = 10;
-    int drawPx = rawH + 1;
+    int drawPx = rawH;                        // v48: was rawH + 1
     if (drawPx < 9) drawPx = 9;
     if (drawPx > 22) drawPx = 22;
 
@@ -1425,6 +1425,7 @@ typedef HRESULT (WINAPI *DirectInputCreateAFn)(HINSTANCE, DWORD, void**, void*);
 static DirectInputCreateAFn g_orig_DirectInputCreateA = NULL;
 static void* g_diVtable[8] = {0};
 static void* g_orig_DiEnum = NULL;
+static void* g_orig_DiCreateDevice = NULL;
 static bool g_diVtHookDone = false;
 
 struct DiEnumCtx { void* cb; void* ref; };
@@ -1440,6 +1441,21 @@ static BOOL CALLBACK DiEnumFilterCb(LPCDIDEVICEINSTANCEA inst, LPVOID ref) {
     return DIENUM_CONTINUE;
 }
 
+static HRESULT STDMETHODCALLTYPE Hooked_DiCreateDevice(void* self, const GUID* rguid, void** out, void* outer) {
+    if (rguid) {
+        LogMsg("[DI] CreateDevice guid={%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\n",
+               (unsigned)rguid->Data1, rguid->Data2, rguid->Data3,
+               rguid->Data4[0], rguid->Data4[1], rguid->Data4[2], rguid->Data4[3],
+               rguid->Data4[4], rguid->Data4[5], rguid->Data4[6], rguid->Data4[7]);
+    } else {
+        LogMsg("[DI] CreateDevice guid=NULL\n");
+    }
+    if (!g_orig_DiCreateDevice) return E_FAIL;
+    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, const GUID*, void**, void*))g_orig_DiCreateDevice)(self, rguid, out, outer);
+    LogMsg("[DI] CreateDevice hr=0x%08X dev=%p\n", (unsigned)hr, out ? *out : NULL);
+    return hr;
+}
+
 static HRESULT STDMETHODCALLTYPE Hooked_DiEnumDevices(void* self, DWORD devType, LPDIENUMDEVICESCALLBACKA cb, LPVOID ref, DWORD flags) {
     DiEnumCtx ctx = { (void*)cb, ref };
     LogMsg("[DI] EnumDevices type=0x%08X flags=0x%08X\n", devType, flags);
@@ -1447,13 +1463,17 @@ static HRESULT STDMETHODCALLTYPE Hooked_DiEnumDevices(void* self, DWORD devType,
     return ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPDIENUMDEVICESCALLBACKA, LPVOID, DWORD))g_orig_DiEnum)(self, devType, DiEnumFilterCb, &ctx, flags);
 }
 
+static HRESULT STDMETHODCALLTYPE Hooked_DiCreateDevice(void* self, const GUID* rguid, void** out, void* outer);
+
 static void HookDirectInputObject(void* obj) {
     if (!obj || g_diVtHookDone) return;
     void** vt = *(void***)obj;
     if (!vt) return;
     memcpy(g_diVtable, vt, sizeof(g_diVtable));
     g_orig_DiEnum = g_diVtable[4];          // IDirectInput::EnumDevices
+    g_orig_DiCreateDevice = g_diVtable[3];  // IDirectInput::CreateDevice
     g_diVtable[4] = (void*)Hooked_DiEnumDevices;
+    g_diVtable[3] = (void*)Hooked_DiCreateDevice;
     DWORD oldProt = 0;
     if (VirtualProtect(obj, sizeof(void*), PAGE_READWRITE, &oldProt)) {
         *(void***)obj = g_diVtable;
@@ -1545,7 +1565,7 @@ static void BuildJoyMap() {
         JOYCAPSA caps; memset(&caps, 0, sizeof(caps));
         if (g_orig_joyGetDevCapsA(i, &caps, sizeof(caps)) == JOYERR_NOERROR) {
             bool skip = IsRazerVirtualName(caps.szPname, NULL);
-            LogMsg("[WINMM] id=%u name='%s'%s\n", i, caps.szPname, skip ? "  -> SKIP" : "");
+            LogMsg("[JOY] id=%u name='%s'%s\n", i, caps.szPname, skip ? "  -> SKIP" : "");
             if (!skip && g_joyRealCount < 16) g_joyReal[g_joyRealCount++] = i;
         }
     }
@@ -1556,7 +1576,8 @@ static UINT WINAPI Hooked_JoyGetNumDevs(void) {
     if (!g_orig_joyGetNumDevs) return 0;
     UINT real = g_orig_joyGetNumDevs();
     BuildJoyMap();
-    LogMsg("[WINMM] joyGetNumDevs real=%u filtered=%d\n", real, g_joyRealCount);
+    static int nlogs = 0;
+    if (nlogs++ < 8) LogMsg("[JOY] joyGetNumDevs real=%u filtered=%d\n", real, g_joyRealCount);
     return g_joyRealCount > 0 ? (UINT)g_joyRealCount : real;
 }
 
@@ -1566,7 +1587,8 @@ static MMRESULT WINAPI Hooked_JoyGetDevCapsA(UINT id, LPJOYCAPSA caps, UINT cb) 
     UINT realId = id;
     if (g_joyRealCount > 0) realId = (id < (UINT)g_joyRealCount) ? g_joyReal[id] : 0xFFFF;
     if (realId == 0xFFFF) return JOYERR_PARMS;
-    LogMsg("[WINMM] joyGetDevCapsA id=%u -> real=%u\n", id, realId);
+    static int nlogs2 = 0;
+    if (nlogs2++ < 8) LogMsg("[JOY] joyGetDevCapsA id=%u -> real=%u\n", id, realId);
     return g_orig_joyGetDevCapsA(realId, caps, cb);
 }
 
@@ -1580,28 +1602,30 @@ static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
 }
 
 static DWORD WINAPI WinmmHookThread(LPVOID) {
-    for (int i = 0; i < 30000; ++i) {
+    // TIE95.EXE imports joyGetNumDevs / joyGetDevCapsA / joyGetPosEx from MUSIC.dll
+    // (not from winmm.dll), so hook the TIE95 IAT slots pointing at MUSIC's exports.
+    for (int i = 0; i < 60000; ++i) {
         HMODULE hMusic = GetModuleHandleA("MUSIC.dll");
-        HMODULE hWinmm = GetModuleHandleA("winmm.dll");
-        if (hMusic && hWinmm) {
-            void* f1 = (void*)GetProcAddress(hWinmm, "joyGetNumDevs");
-            void* f2 = (void*)GetProcAddress(hWinmm, "joyGetDevCapsA");
-            void* f3 = (void*)GetProcAddress(hWinmm, "joyGetPosEx");
+        if (hMusic) {
+            void* f1 = (void*)GetProcAddress(hMusic, "joyGetNumDevs");
+            void* f2 = (void*)GetProcAddress(hMusic, "joyGetDevCapsA");
+            void* f3 = (void*)GetProcAddress(hMusic, "joyGetPosEx");
+            HMODULE hMain = GetModuleHandleA(NULL);
             int n = 0;
-            if (f1) n += PatchPointerInModule(hMusic, f1, (void*)Hooked_JoyGetNumDevs, "WINMM-IAT");
-            if (f2) n += PatchPointerInModule(hMusic, f2, (void*)Hooked_JoyGetDevCapsA, "WINMM-IAT");
-            if (f3) n += PatchPointerInModule(hMusic, f3, (void*)Hooked_JoyGetPosEx, "WINMM-IAT");
+            if (f1) n += PatchPointerInModule(hMain, f1, (void*)Hooked_JoyGetNumDevs, "JOY-IAT");
+            if (f2) n += PatchPointerInModule(hMain, f2, (void*)Hooked_JoyGetDevCapsA, "JOY-IAT");
+            if (f3) n += PatchPointerInModule(hMain, f3, (void*)Hooked_JoyGetPosEx, "JOY-IAT");
             if (n > 0) {
                 g_orig_joyGetNumDevs = (JoyNumDevsFn)f1;
                 g_orig_joyGetDevCapsA = (JoyDevCapsAFn)f2;
                 g_orig_joyGetPosEx = (JoyPosExFn)f3;
-                LogMsg("[WINMM] MUSIC.dll IAT hooked (%d slots)\n", n);
+                LogMsg("[JOY] MUSIC.dll joy* exports hooked in TIE95 IAT (%d slots)\n", n);
                 return 0;
             }
         }
-        Sleep(2);
+        Sleep(10);
     }
-    LogMsg("[WINMM] timeout: MUSIC.dll joy* IAT slots not found\n");
+    LogMsg("[JOY] timeout: MUSIC.dll joy* IAT slots not found\n");
     return 0;
 }
 
@@ -1648,7 +1672,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v47 (dsound.dll proxy + DirectInput/WinMM joystick filter: hide Razer/Huntsman pads) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v48 (dsound.dll proxy + MUSIC.dll joyGet* filter via TIE95 IAT) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
