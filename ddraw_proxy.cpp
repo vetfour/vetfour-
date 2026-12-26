@@ -307,6 +307,14 @@ static std::string NoBrkStr(const std::string& in) {
     }
     return o;
 }
+static std::string WToUtf8(const std::wstring& w) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), NULL, 0, NULL, NULL);
+    if (n <= 0) return "";
+    std::string o((size_t)n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &o[0], n, NULL, NULL);
+    return o;
+}
+
 static std::wstring g_prefKo;
 static std::string g_pendRemain;
 static bool g_pendActive = false;
@@ -323,7 +331,7 @@ static const std::wstring* PrefixKoLookup(const char* s, std::string& restOut) {
         if (kn.size() <= f.size()) continue;
         if (kn.compare(0, f.size(), f) != 0) continue;
         char nx = kn[f.size()];
-        if (!(nx == ' ' || nx == '.' || nx == ',' || nx == '!' || nx == '?' || nx == ':' || nx == ';' || nx == '\'' || nx == '"')) continue;
+        if ((nx >= 'a' && nx <= 'z') || (nx >= 'A' && nx <= 'Z') || (nx >= '0' && nx <= '9')) continue;
         if (kn.size() < bestLen) { bestLen = kn.size(); best = &kv.second; bestRest = TrimBothStr(kn.substr(f.size())); }
     }
     if (!best) return NULL;
@@ -338,7 +346,21 @@ static const std::wstring* PrefixKoLookup(const char* s, std::string& restOut) {
     return &g_prefKo;
 }
 
-static void RenderWrappedKo(const std::wstring& ws) {
+static bool TrySwallowFragment(const std::string& norm) {
+    if (!g_pendActive) return false;
+    std::string g = TrimBothStr(NoBrkStr(norm));
+    if (!g.empty() && g_pendRemain.compare(0, g.size(), g) == 0) {
+        g_pendRemain = TrimBothStr(g_pendRemain.substr(g.size()));
+        if (g_pendRemain.empty()) g_pendActive = false;
+        static int sl = 0;
+        if (sl++ < 40) LogMsg("[FRAG] swallow '%s' (remain=%d)\n", g.c_str(), (int)g_pendRemain.size());
+        return true;
+    }
+    g_pendActive = false;
+    return false;
+}
+
+static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
     short startX = *(short*)ADDR_CURSOR_X;
     short startY = *(short*)ADDR_CURSOR_Y;
     uint8_t* font = *(uint8_t**)ADDR_CUR_FONT_PTR;
@@ -377,7 +399,10 @@ static void RenderWrappedKo(const std::wstring& ws) {
     *(short*)ADDR_CURSOR_X = startX;
     *(short*)ADDR_CURSOR_Y = startY;
     static int nlogs = 0;
-    if (nlogs++ < 25) LogMsg("[FRAGKO] lines=%d x=%d y=%d '%ls'\n", (int)lines.size(), (int)startX, (int)startY, ws.c_str());
+    if (nlogs++ < 25) {
+        std::string u = WToUtf8(ws);
+        LogMsg("[FRAGKO-%s] lines=%d x=%d y=%d '%s'\n", tag, (int)lines.size(), (int)startX, (int)startY, u.c_str());
+    }
 }
 
 static FILE* g_dsLog = NULL;
@@ -404,6 +429,9 @@ static void __cdecl Hooked_DrawString(const char* s) {
         }
     }
 
+    // v50: swallow continuation fragments of a sentence already drawn
+    if (TrySwallowFragment(std::string(s))) return;
+
     // 1) Look up in external korean_dict.tsv (exact, then ignoring 1-3 trailing control chars)
     const std::wstring* ko = LookupDict(s);
     if (ko) {
@@ -415,7 +443,11 @@ static void __cdecl Hooked_DrawString(const char* s) {
     {
         std::string rest;
         const std::wstring* pko = PrefixKoLookup(s, rest);
-        if (pko) { RenderWrappedKo(*pko); return; }
+        if (pko) {
+            RenderWrappedKo(*pko, "DS");
+            if (!rest.empty()) { g_pendRemain = rest; g_pendActive = true; }
+            return;
+        }
     }
 
     // 2) Direct UTF-8 Korean fallback
@@ -603,18 +635,8 @@ static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
 
     std::string norm = NormalizeFmtTags(s);
 
-    // v49: if we already drew the whole sentence for a previous fragment, swallow the rest
-    if (g_pendActive) {
-        std::string g = TrimBothStr(NoBrkStr(norm));
-        if (!g.empty() && g_pendRemain.compare(0, g.size(), g) == 0) {
-            g_pendRemain = TrimBothStr(g_pendRemain.substr(g.size()));
-            if (g_pendRemain.empty()) g_pendActive = false;
-            static int sl = 0;
-            if (sl++ < 40) LogMsg("[FRAG] swallow '%s'\n", g.c_str());
-            return;
-        }
-        g_pendActive = false;
-    }
+    // v50: if we already drew the whole sentence for a previous fragment, swallow the rest
+    if (TrySwallowFragment(norm)) return;
 
     const std::wstring* ko = LookupDict(norm.c_str());
     if (ko) {
@@ -627,7 +649,7 @@ static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
         std::string rest;
         const std::wstring* pko = PrefixKoLookup(norm.c_str(), rest);
         if (pko) {
-            RenderWrappedKo(*pko);
+            RenderWrappedKo(*pko, "FMT");
             if (!rest.empty()) { g_pendRemain = rest; g_pendActive = true; }
             return;
         }
@@ -1741,6 +1763,31 @@ static DWORD WINAPI WinmmHookThread(LPVOID) {
             void* f2 = (void*)GetProcAddress(hMusic, "joyGetDevCapsA");
             void* f3 = (void*)GetProcAddress(hMusic, "joyGetPosEx");
             if (i < 3 || i == 200) LogMsg("[JOYDIAG] MUSIC exports: numdevs=%p caps=%p posex=%p\n", f1, f2, f3);
+            if (i == 1) {
+                unsigned char* b;
+                if (f1) { b = (unsigned char*)f1; LogMsg("[JOYDIAG] bytes numdevs: %02X %02X %02X %02X %02X %02X %02X %02X\n", b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]); }
+                if (f2) { b = (unsigned char*)f2; LogMsg("[JOYDIAG] bytes caps: %02X %02X %02X %02X %02X %02X %02X %02X\n", b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]); }
+                if (f3) { b = (unsigned char*)f3; LogMsg("[JOYDIAG] bytes posex: %02X %02X %02X %02X %02X %02X %02X %02X\n", b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]); }
+                uint32_t lo = (uint32_t)(uintptr_t)hMusic, hi = lo + 0x20000;
+                int hits = 0; HMODULE hM = GetModuleHandleA(NULL);
+                uint8_t* base = (uint8_t*)hM; IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
+                IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+                uint8_t* end = base + nt->OptionalHeader.SizeOfImage;
+                uint8_t* p = base;
+                while (p < end) {
+                    MEMORY_BASIC_INFORMATION mbi;
+                    if (!VirtualQuery(p, &mbi, sizeof(mbi))) break;
+                    uint8_t* re = (uint8_t*)mbi.BaseAddress + mbi.RegionSize; if (re > end) re = end;
+                    if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+                        for (uint8_t* q = p; q + 4 <= re; q += 4) {
+                            uint32_t v = *(uint32_t*)q;
+                            if (v >= lo && v < hi) { if (hits < 12) LogMsg("[JOYDIAG] ptr to MUSIC at 0x%08X = 0x%08X\n", (uint32_t)(uintptr_t)q, v); ++hits; }
+                        }
+                    }
+                    p = re;
+                }
+                LogMsg("[JOYDIAG] main module pointers into MUSIC range: %d\n", hits);
+            }
             HMODULE hMain = GetModuleHandleA(NULL);
             int n = 0;
             if (f1) n += PatchPointerInModule(hMain, f1, (void*)Hooked_JoyGetNumDevs, "JOY-IAT");
@@ -1803,7 +1850,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v49 (dsound.dll proxy + briefing fragment matcher + JOYDIAG) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v50 (dsound.dll proxy + fragment swallow for both hooks + tag logs + joystick diag) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
