@@ -321,7 +321,9 @@ static bool g_pendActive = false;
 
 static const std::wstring* PrefixKoLookup(const char* s, std::string& restOut) {
     std::string f = NoBrkStr(TrimBothStr(std::string(s ? s : "")));
-    if (f.size() < 10) return NULL;
+    if (f.size() < 18) return NULL;
+    int spCount = 0; for (char c : f) if (c == ' ') ++spCount;
+    if (spCount < 2) return NULL;
     const std::wstring* best = NULL; size_t bestLen = (size_t)-1; std::string bestRest;
     for (auto& kv : g_dict) {
         const std::string& k = kv.first;
@@ -507,6 +509,7 @@ static short __cdecl Hooked_FlightMeasure(const char* s) {
             }
         }
         const std::wstring* ko = LookupFlightDict(s);
+        if (!ko) ko = LookupGoalPattern(s);
         if (ko) {
             int rawH = 10;
             uint8_t* font = *(uint8_t**)0x00592648u;
@@ -759,6 +762,60 @@ static std::string EscapeForLog(const std::string& k) {
 
 // Look up the flight HUD string in the external dictionary.
 // Handles the game's highlight tags (0x02 = open, 0x01 = close) -> [ ].
+static std::wstring g_goalPatOut;
+static const std::wstring* LookupGoalPattern(const char* s) {
+    if (!s || !*s) return NULL;
+    std::string st(s);
+    // Trim trailing spaces for matching while remembering whether trailing space existed
+    bool trailSp = (!st.empty() && st.back() == ' ');
+    std::string t = st;
+    while (!t.empty() && t.back() == ' ') t.pop_back();
+    if (t.empty()) return NULL;
+
+    // "<N>% of" -> "<N>%"
+    if (t.size() >= 5 && t.size() <= 10 && t.compare(t.size() - 4, 4, "% of") == 0) {
+        bool digits = true;
+        for (size_t i = 0; i < t.size() - 4; ++i) if (t[i] < '0' || t[i] > '9') { digits = false; break; }
+        if (digits) {
+            g_goalPatOut = Utf8ToWide(t.substr(0, t.size() - 3));
+            if (trailSp) g_goalPatOut += L' ';
+            return &g_goalPatOut;
+        }
+    }
+
+    // Full dynamic suffixes in Mission Goals: "<Name> has arrived.", "<Name> was destroyed." etc.
+    static const struct { const char* eng; const wchar_t* ko; } kGoalSuf[] = {
+        { " has arrived.", L" 도착했다." },
+        { " has arrived",  L" 도착했다" },
+        { " was destroyed.", L" 파괴되었다." },
+        { " was destroyed",  L" 파괴되었다" },
+        { " was captured.",  L" 나포되었다." },
+        { " was captured",   L" 나포되었다" },
+        { " was inspected.", L" 검문되었다." },
+        { " was inspected",  L" 검문되었다" },
+        { " was disabled.",  L" 무력화되었다." },
+        { " was disabled",   L" 무력화되었다" },
+        { " was boarded.",   L" 승선되었다." },
+        { " was boarded",    L" 승선되었다" },
+        { " has survived.",  L" 생존했다." },
+        { " has",            L" " },
+        { " was",            L" " },
+    };
+    for (size_t i = 0; i < sizeof(kGoalSuf) / sizeof(kGoalSuf[0]); ++i) {
+        size_t elen = strlen(kGoalSuf[i].eng);
+        if (t.size() > elen && t.compare(t.size() - elen, elen, kGoalSuf[i].eng) == 0) {
+            std::string name = t.substr(0, t.size() - elen);
+            // Only apply " has" / " was" to short single-word/hyphen ship names (e.g. "D-34", "Scutz")
+            if (strcmp(kGoalSuf[i].eng, " has") == 0 || strcmp(kGoalSuf[i].eng, " was") == 0) {
+                if (name.size() > 24 || name.find(' ') != std::string::npos) continue;
+            }
+            g_goalPatOut = Utf8ToWide(name) + kGoalSuf[i].ko;
+            return &g_goalPatOut;
+        }
+    }
+    return NULL;
+}
+
 static const std::wstring* LookupFlightDict(const char* s) {
     if (!s || !*s) return NULL;
     std::string raw(s);
@@ -895,6 +952,7 @@ static void __cdecl Hooked_FlightDrawText(const char* s) {
     uint32_t dcFn = *(uint32_t*)ADDR_F_HUD_DRAWCHAR;
     if (dcFn == 0x00479430u || dcFn == 0x00479710u) {
         const std::wstring* ko = LookupFlightDict(s);
+        if (!ko) ko = LookupGoalPattern(s);
         if (ko) {
             static int g_hudKoLogs = 0;
             short bx = *(short*)ADDR_F_HUD_CURSOR_X, by = *(short*)ADDR_F_HUD_CURSOR_Y;
@@ -2121,7 +2179,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v69 (Mission Goals patterns + Briefing overlap guard) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
