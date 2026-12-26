@@ -1892,6 +1892,22 @@ static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
             LogMsg("[SWDI] state x=%ld y=%ld z=%ld rx=%ld ry=%ld rz=%ld sl0=%ld sl1=%ld btn0=0x%02X pov0=%lu\n",
                    js.lX, js.lY, js.lZ, js.lRx, js.lRy, js.lRz, js.rglSlider[0], js.rglSlider[1], (unsigned)js.rgbButtons[0], (unsigned long)js.rgdwPOV[0]);
         }
+        {
+            static LONG pv[12] = { -999999 };
+            static int chgLogs = 0;
+            LONG cur[12] = { js.lX, js.lY, js.lZ, js.lRx, js.lRy, js.lRz, js.rglSlider[0], js.rglSlider[1],
+                             (LONG)js.rgdwPOV[0], (LONG)js.rgbButtons[0], (LONG)js.rgbButtons[1], (LONG)js.rgbButtons[2] };
+            bool changed = false;
+            for (int i = 0; i < 12; ++i) if (cur[i] != pv[i]) changed = true;
+            if (changed) {
+                memcpy(pv, cur, sizeof(cur));
+                if (chgLogs++ < 200) {
+                    LogMsg("[SWDI] chg x=%ld y=%ld z=%ld rx=%ld ry=%ld rz=%ld sl0=%ld sl1=%ld pov0=%lu btn=0x%02X%02X%02X\n",
+                           js.lX, js.lY, js.lZ, js.lRx, js.lRy, js.lRz, js.rglSlider[0], js.rglSlider[1],
+                           (unsigned long)js.rgdwPOV[0], (unsigned)js.rgbButtons[2], (unsigned)js.rgbButtons[1], (unsigned)js.rgbButtons[0]);
+                }
+            }
+        }
         #define SW_SC(v) ((DWORD)(( (long)(v) < 0 ) ? ((long)(v) + 32768) : ( (long)(v) > 65535 ? 65535 : (long)(v) )))
         info->dwXpos = SW_SC(js.lX);
         info->dwYpos = SW_SC(js.lY);
@@ -2091,7 +2107,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v62 (dsound.dll proxy + fix DirectInput axis scaling 0..65535) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v63 (dsound.dll proxy + log SideWinder state changes incl. hat/throttle) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
