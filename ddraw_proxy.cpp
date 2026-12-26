@@ -186,10 +186,29 @@ static HFONT GetKoreanFont(int pxHeight) {
         g_fonts[pxHeight] = CreateFontW(
             -pxHeight, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
             HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Malgun Gothic"
+            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Malgun Gothic"
         );
     }
     return g_fonts[pxHeight];
+}
+
+// v46: slightly smaller Korean glyph size shared by draw & measure so widths always match.
+static inline int FlightDrawPx(int rawH) {
+    int drawPx = rawH;                 // was rawH + 1 (v27~v45)
+    if (drawPx < 9) drawPx = 9;
+    if (drawPx > 22) drawPx = 22;
+    return drawPx;
+}
+
+// v46: blend 16-bit RGB565 foreground over background with grayscale glyph coverage.
+static inline uint16_t Blend565(uint16_t bg, uint16_t fg, int a) {
+    if (a <= 0) return bg;
+    if (a >= 255) return fg;
+    int ia = 255 - a;
+    int r = (((fg >> 11) & 0x1F) * a + ((bg >> 11) & 0x1F) * ia) / 255;
+    int g = (((fg >> 5) & 0x3F) * a + ((bg >> 5) & 0x3F) * ia) / 255;
+    int b = ((fg & 0x1F) * a + (bg & 0x1F) * ia) / 255;
+    return (uint16_t)((r << 11) | (g << 5) | b);
 }
 
 static bool HasNonAscii(const char* s) {
@@ -218,7 +237,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     int fontH = rawH;
     if (fontH < 8) fontH = 8;
     if (fontH > 22) fontH = 22;   // LFD font heights are 6/8/12/19/20
-    int drawPx = (int)(fontH * 0.82 + 0.5);
+    int drawPx = (int)(fontH * 0.75 + 0.5);   // v46: slightly smaller (was 0.82)
     if (drawPx < 7) drawPx = 7;
     static int g_sizeLogs = 0;
     if (g_sizeLogs < 24) {
@@ -269,7 +288,13 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
             if (dx < 0 || dx >= pitch) continue;
-            if ((srcRow[x] & 0xFF) >= 0x66) dstRow[dx] = color;
+            int a = (int)(srcRow[x] & 0xFF);
+            if (a < 8) continue;
+            // v46: 8-bit framebuffer is palette-indexed, so approximate grayscale AA
+            // with a 4x4 ordered dither instead of the old hard 0x66 cutoff.
+            static const uint8_t kBayer4x4[16] = { 0,8,2,10, 12,4,14,6, 3,11,1,9, 15,7,13,5 };
+            int th = (int)kBayer4x4[((y & 3) << 2) | (x & 3)] * 16 + 8;
+            if (a >= th) dstRow[dx] = color;
         }
     }
 
@@ -338,9 +363,7 @@ static const std::wstring* LookupFlightDict(const char* s);
 static std::unordered_map<std::string, short> g_koMeasureCache;
 
 static short MeasureKoreanWidth(const std::wstring& ws, int rawH) {
-    int drawPx = rawH + 1;
-    if (drawPx < 9) drawPx = 9;
-    if (drawPx > 22) drawPx = 22;
+    int drawPx = FlightDrawPx(rawH);
     if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
     HFONT hf = GetKoreanFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
@@ -659,9 +682,7 @@ static bool RenderWideToFlight(const wchar_t* ws) {
     uint16_t stride = *(uint16_t*)ADDR_F_HUD_STRIDE;
     if (font && stride > 0 && stride < 256) rawH = font[stride + 1];
     if (rawH < 6 || rawH > 24) rawH = 10;
-    int drawPx = rawH + 1;
-    if (drawPx < 9) drawPx = 9;
-    if (drawPx > 22) drawPx = 22;
+    int drawPx = FlightDrawPx(rawH);
 
     HFONT hf = GetKoreanFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
@@ -698,7 +719,8 @@ static bool RenderWideToFlight(const wchar_t* ws) {
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
             if (dx < left || dx > right || dx < 0 || dx >= 640) continue;
-            if ((srcRow[x] & 0xFF) >= 0x66) row[dx] = px;
+            int a = (int)(srcRow[x] & 0xFF);
+            if (a >= 8) row[dx] = Blend565(row[dx], px, a);   // v46: grayscale AA blend
         }
     }
     *(short*)ADDR_F_HUD_CURSOR_X = (short)(curX + sz.cx);
@@ -1313,7 +1335,7 @@ extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
         }
         if (k > 0) {
             std::wstring l1(text, k), l2(text + k + 1);
-            short y1 = (short)(yBefore - 26);
+            short y1 = (short)(yBefore - 22);   // v46: tighter 2-line step for smaller font
             *(short*)ADDR_F_HUD_CURSOR_Y = y1;
             RenderWideToFlight(l1.c_str());
             short w1 = *(short*)ADDR_F_HUD_CURSOR_X;
@@ -1436,7 +1458,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v45 (dsound.dll proxy + full STRINGS.DAT dynamic message patterns + 2-line skip fix) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v46 (dsound.dll proxy + grayscale AA / smooth blend + slightly smaller Korean font) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
