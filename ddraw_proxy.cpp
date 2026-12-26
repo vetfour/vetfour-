@@ -269,7 +269,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
             if (dx < 0 || dx >= pitch) continue;
-            if ((srcRow[x] & 0x00FFFFFFu) != 0) dstRow[dx] = color;
+            if ((srcRow[x] & 0xFF) >= 0x66) dstRow[dx] = color;
         }
     }
 
@@ -698,7 +698,7 @@ static bool RenderWideToFlight(const wchar_t* ws) {
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
             if (dx < left || dx > right || dx < 0 || dx >= 640) continue;
-            if ((srcRow[x] & 0x00FFFFFFu) != 0) row[dx] = px;
+            if ((srcRow[x] & 0xFF) >= 0x66) row[dx] = px;
         }
     }
     *(short*)ADDR_F_HUD_CURSOR_X = (short)(curX + sz.cx);
@@ -1087,10 +1087,48 @@ extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
         pat = TranslateMessagePattern(s);
         if (!pat) return 0;
     }
+    const wchar_t* text = ko ? ko->c_str() : pat;
     EraseLastKoreanMessage();
     short xBefore = *(short*)ADDR_F_HUD_CURSOR_X;
     short yBefore = *(short*)ADDR_F_HUD_CURSOR_Y;
-    if (!RenderWideToFlight(ko ? ko->c_str() : pat)) return 0;
+
+    int rawH2 = 10;
+    {
+        uint8_t* font2 = *(uint8_t**)ADDR_F_HUD_FONT;
+        uint16_t stride2 = *(uint16_t*)ADDR_F_HUD_STRIDE;
+        if (font2 && stride2 > 0 && stride2 < 256) rawH2 = font2[stride2 + 1];
+        if (rawH2 < 6 || rawH2 > 24) rawH2 = 10;
+    }
+    int totalW = MeasureKoreanWidth(text, rawH2);
+    if (totalW > 600) {
+        // split into two lines at the space nearest the middle
+        int len = (int)wcslen(text);
+        int mid = len / 2, k = -1;
+        for (int d = 0; d < len; ++d) {
+            if (mid - d > 0 && text[mid - d] == L' ') { k = mid - d; break; }
+            if (mid + d < len && text[mid + d] == L' ') { k = mid + d; break; }
+        }
+        if (k > 0) {
+            std::wstring l1(text, k), l2(text + k + 1);
+            short y1 = (short)(yBefore - 26);
+            *(short*)ADDR_F_HUD_CURSOR_Y = y1;
+            RenderWideToFlight(l1.c_str());
+            short w1 = *(short*)ADDR_F_HUD_CURSOR_X;
+            *(short*)ADDR_F_HUD_CURSOR_Y = yBefore;
+            *(short*)ADDR_F_HUD_CURSOR_X = xBefore;
+            RenderWideToFlight(l2.c_str());
+            short w2 = *(short*)ADDR_F_HUD_CURSOR_X;
+            g_lastMsgX = xBefore; g_lastMsgY = y1;
+            g_lastMsgW = (int)(w1 - xBefore) > (int)(w2 - xBefore) ? (int)(w1 - xBefore) : (int)(w2 - xBefore);
+            g_lastMsgH = (int)(yBefore - y1) + 30;
+            g_msgSkipPtr = (char*)(s + len - 1);
+            static int g_2lineLogs = 0;
+            if (g_2lineLogs < 20) { ++g_2lineLogs; LogMsg("[MSG2LINE] w=%d '%s'\n", totalW, s); }
+            return 1;
+        }
+    }
+
+    if (!RenderWideToFlight(text)) return 0;
     short xAfter = *(short*)ADDR_F_HUD_CURSOR_X;
     g_lastMsgX = xBefore; g_lastMsgY = yBefore; g_lastMsgW = (int)(xAfter - xBefore); g_lastMsgH = 30;
     size_t len = strlen(s);
@@ -1195,7 +1233,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v43 (dsound.dll proxy + punctuation-tolerant flight dict lookup + more dict) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v44 (dsound.dll proxy + alpha threshold text + two-line messages) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
