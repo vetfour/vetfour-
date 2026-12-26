@@ -2050,8 +2050,9 @@ static void DumpJoyCallersV56() {
     struct { uint32_t va; size_t len; const char* name; } dumps[] = {
         { 0x0049A000u, 0xA00u, "tie95_joycheck.bin" },
         { 0x0048C400u, 0x300u, "tie95_joycd.bin" },
+        { 0x0049AA00u, 0x600u, "tie95_joypov.bin" },
     };
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         FILE* f = NULL;
         fopen_s(&f, dumps[i].name, "wb");
         if (f) {
@@ -2108,7 +2109,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v65 (dsound.dll proxy + caps flags so the game uses POV hat) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v66 (dsound.dll proxy + dump POV-handling code 0x49AA00) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
