@@ -1893,6 +1893,23 @@ static void DumpJoyCodeV55() {
     LogMsg("[JOYCALL] hits=%d\n", hits);
 }
 
+// ---- v56: dump the code around the callers (0x499800) and helper functions (0x49C800) ----
+static void DumpJoyCallersV56() {
+    struct { uint32_t va; size_t len; const char* name; } dumps[] = {
+        { 0x00499800u, 0x600u, "tie95_joycalls.bin" },
+        { 0x0049C800u, 0x400u, "tie95_joyhelp.bin" },
+    };
+    for (int i = 0; i < 2; ++i) {
+        FILE* f = NULL;
+        fopen_s(&f, dumps[i].name, "wb");
+        if (f) {
+            fwrite((void*)(uintptr_t)dumps[i].va, 1, dumps[i].len, f);
+            fclose(f);
+            LogMsg("[JOYDUMP2] wrote %s 0x%X bytes from 0x%08X\n", dumps[i].name, (unsigned)dumps[i].len, dumps[i].va);
+        }
+    }
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -1912,6 +1929,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallMsgCharHook();
             ScanJoystickMsgRefs();
             DumpJoyCodeV55();
+            DumpJoyCallersV56();
                         // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -1938,7 +1956,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v55 (dsound.dll proxy + dump joystick-check code and its callers) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v56 (dsound.dll proxy + dump joystick caller code 0x499800 & helpers 0x49C800) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
