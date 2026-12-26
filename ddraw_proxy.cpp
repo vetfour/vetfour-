@@ -136,6 +136,20 @@ static void LoadDictionary() {
 static const std::wstring* LookupDict(const char* s) {
     auto it = g_dict.find(std::string(s));
     if (it != g_dict.end()) return &it->second;
+
+    // normalized variants: highlight tags 0x02/0x01 -> [ ], control bytes dropped, trailing spaces trimmed
+    for (int mode = 0; mode < 2; ++mode) {
+        std::string k;
+        k.reserve(64);
+        for (const char* p = s; *p; ++p) {
+            unsigned char c = (unsigned char)*p;
+            if (mode == 0) { if (c == 0x02) k.push_back('['); else if (c == 0x01) k.push_back(']'); else if (c >= 0x20) k.push_back((char)c); }
+            else { if (c >= 0x20) k.push_back((char)c); }
+        }
+        while (!k.empty() && (k.back() == ' ' || k.back() == '\r' || k.back() == '\n')) k.pop_back();
+        if (!k.empty()) { auto jt = g_dict.find(k); if (jt != g_dict.end()) return &jt->second; }
+    }
+
     size_t n = strlen(s);
     for (size_t cut = 1; cut <= 3 && cut < n; ++cut) {
         std::string t(s, n - cut);
@@ -659,7 +673,13 @@ static void __cdecl Hooked_FlightDrawText(const char* s) {
     uint32_t dcFn = *(uint32_t*)ADDR_F_HUD_DRAWCHAR;
     if (dcFn == 0x00479430u || dcFn == 0x00479710u) {
         const std::wstring* ko = LookupFlightDict(s);
-        if (ko && RenderWideToFlight(ko->c_str())) return;
+        if (ko) {
+            static int g_hudKoLogs = 0;
+            short bx = *(short*)ADDR_F_HUD_CURSOR_X, by = *(short*)ADDR_F_HUD_CURSOR_Y;
+            bool ok = RenderWideToFlight(ko->c_str());
+            if (g_hudKoLogs < 60) { ++g_hudKoLogs; LogMsg("[HUDKO] ok=%d x=%d y=%d col=%u '%s'\n", (int)ok, bx, by, *(uint8_t*)ADDR_F_HUD_COLOR, s); }
+            if (ok) return;
+        }
     }
     g_origFlightDrawText(s);
 }
@@ -747,7 +767,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v25 (dsound.dll proxy + flight HUD Korean via fbbase+row offsets) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v26 (dsound.dll proxy + flight HUD Korean + debrief/control-tag lookup + HUDKO log) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
