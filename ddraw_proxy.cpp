@@ -1430,6 +1430,21 @@ extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
     if (count != 0 || !curPtr) return 0;
     const char* s = curPtr;
     if ((uintptr_t)s < 0x00400000u || (uintptr_t)s > 0x7FFFFFFFu) return 0;
+    {
+        static int g_bgLogs = 0;
+        if (g_bgLogs < 80) {
+            ++g_bgLogs;
+            LogMsg("[MSGBG] flag=0x%02X curCol=%u fda=%u fc=%u f210=%u f200=%u f230=%u s='%.40s'\n",
+                   (unsigned)*(uint8_t*)0x00584d10u,
+                   (unsigned)*(uint8_t*)0x00591d8au,
+                   (unsigned)*(uint16_t*)0x00595fdau,
+                   (unsigned)*(uint16_t*)0x005fd1fcu,
+                   (unsigned)*(uint16_t*)0x005fd210u,
+                   (unsigned)*(uint32_t*)0x005fd200u,
+                   (unsigned)*(uint32_t*)0x005fd230u,
+                   s);
+        }
+    }
     const std::wstring* ko = LookupFlightDict(s);
     if (!ko) {
         size_t n = strlen(s);
@@ -2109,7 +2124,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v67 (dsound.dll proxy + 8-direction POV: drop POV4DIR caps flag) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
