@@ -892,6 +892,23 @@ static void ScanTextRefsV31() {
     LogMsg("[OK] Wrote tie95_text_refs.bin (%d regions)\n", total);
 }
 
+
+// ---- v32: watchdog that records switches of the "current DrawChar" pointer [0x5918E4] ----
+static DWORD WINAPI DrawCharWatchThread(LPVOID) {
+    uint32_t last = 0xFFFFFFFFu;
+    uint32_t lastFont = 0xFFFFFFFFu;
+    for (int i = 0; i < 3600 * 10; ++i) {   // ~30 min at 500ms
+        uint32_t cur = *(uint32_t*)0x005918E4u;
+        uint32_t fnt = *(uint32_t*)0x00592648u;
+        if (cur != last || fnt != lastFont) {
+            last = cur; lastFont = fnt;
+            LogMsg("[PTR] 5918E4=0x%08X 592648=0x%08X\n", cur, fnt);
+        }
+        Sleep(300);
+    }
+    return 0;
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -905,6 +922,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallFlightMeasureHook();
             InstallFlightDrawCharHook();
             ScanTextRefsV31();
+            CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
                         // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -931,7 +949,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v31 (dsound.dll proxy + scan .text refs to flight scanline table/palette) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v32 (dsound.dll proxy + DrawChar pointer watchdog) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
