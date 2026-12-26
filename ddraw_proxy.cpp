@@ -1638,6 +1638,55 @@ nothandled:
     }
 }
 
+
+// ---- v71: one-time runtime scan to locate the Message Log (L key) drawing routine ----
+static void ScanMsgLogSites() {
+    uint8_t* start = (uint8_t*)0x00401000u;
+    size_t len = 0x004DB860u - 0x00401000u;
+
+    // 1. All call dword ptr [0x005918E4] (FF 15 E4 18 59 00)
+    int nDc = 0;
+    for (size_t i = 0; i + 6 <= len; ++i) {
+        if (start[i] == 0xFF && start[i+1] == 0x15 &&
+            start[i+2] == 0xE4 && start[i+3] == 0x18 &&
+            start[i+4] == 0x59 && start[i+5] == 0x00) {
+            if (nDc < 40) LogMsg("[MLOG-DC] call [5918E4] at 0x%08X\n", (unsigned)(0x00401000u + i));
+            ++nDc;
+        }
+    }
+    LogMsg("[MLOG-DC] total=%d\n", nDc);
+
+    // 2. References to message queue base 0x005FCE60 (60 CE 5F 00)
+    int nQ = 0;
+    for (size_t i = 0; i + 4 <= len; ++i) {
+        if (start[i] == 0x60 && start[i+1] == 0xCE &&
+            start[i+2] == 0x5F && start[i+3] == 0x00) {
+            if (nQ < 40) LogMsg("[MLOG-Q] ref 5FCE60 at 0x%08X\n", (unsigned)(0x00401000u + i));
+            ++nQ;
+        }
+    }
+    LogMsg("[MLOG-Q] total=%d\n", nQ);
+
+    // 3. Find "Message Log" string in .data (0x004DF000..0x00540000) and scan code refs
+    uint8_t* dStart = (uint8_t*)0x004DF000u;
+    size_t dLen = 0x00540000u - 0x004DF000u;
+    const char* needle = "Message Log";
+    size_t nlen = 11;
+    for (size_t i = 0; i + nlen <= dLen; ++i) {
+        if (memcmp(dStart + i, needle, nlen) == 0) {
+            uint32_t va = 0x004DF000u + (uint32_t)i;
+            LogMsg("[MLOG-STR] 'Message Log' at 0x%08X\n", va);
+            uint8_t b0 = (uint8_t)(va & 0xFF), b1 = (uint8_t)((va >> 8) & 0xFF),
+                    b2 = (uint8_t)((va >> 16) & 0xFF), b3 = (uint8_t)((va >> 24) & 0xFF);
+            for (size_t j = 0; j + 4 <= len; ++j) {
+                if (start[j] == b0 && start[j+1] == b1 && start[j+2] == b2 && start[j+3] == b3) {
+                    LogMsg("[MLOG-REF] ref 0x%08X at 0x%08X\n", va, (unsigned)(0x00401000u + j));
+                }
+            }
+        }
+    }
+}
+
 static void InstallMsgCharHook() {
     uint8_t* target = (uint8_t*)0x004565A1u;
     static const uint8_t kExp[7] = {0x50, 0xFF, 0x15, 0xE4, 0x18, 0x59, 0x00};
@@ -2190,6 +2239,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallSetCursorHook();
             DumpMsgRendererV35();
             InstallMsgCharHook();
+            ScanMsgLogSites();
             ScanJoystickMsgRefs();
             DumpJoyCodeV55();
             DumpJoyCallersV56();
@@ -2216,7 +2266,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v70 (Fit font height to 21px + exact Mission Goals verbs) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v71 (v70 + Message Log routine scanner) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
