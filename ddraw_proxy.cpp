@@ -1839,6 +1839,30 @@ static DWORD WINAPI MsgBoxHookThread(LPVOID) {
     return 0;
 }
 
+// ---- v54: find code that references the "You need a joystick" strings ----
+static void ScanJoystickMsgRefs() {
+    uint32_t needles[2] = { 0x004F4088u, 0x004F40B4u };   // "You need a joystick...", "Please check your joystick..."
+    const char* names[2] = { "NEEDJOY", "CHECKJOY" };
+    uint8_t* textStart = (uint8_t*)0x00401000u;
+    size_t textSize = 0x000DA860u;
+    for (int t = 0; t < 2; ++t) {
+        int hits = 0;
+        for (size_t i = 0; i + 4 <= textSize; ++i) {
+            uint32_t v; memcpy(&v, textStart + i, 4);
+            if (v == needles[t]) {
+                uint32_t va = (uint32_t)(uintptr_t)(textStart + i);
+                LogMsg("[JOYREF] %-8s at 0x%08X bytes:", names[t], va);
+                size_t a = (i >= 24) ? i - 24 : 0;
+                size_t b = (i + 40 <= textSize) ? i + 40 : textSize;
+                for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
+                LogMsg("\n");
+                if (++hits >= 6) break;
+            }
+        }
+        LogMsg("[JOYREF] %s hits=%d\n", names[t], hits);
+    }
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -1856,6 +1880,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallSetCursorHook();
             DumpMsgRendererV35();
             InstallMsgCharHook();
+            ScanJoystickMsgRefs();
                         // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -1882,7 +1907,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v53 (dsound.dll proxy + MessageBoxA logger to capture first-run popup text) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v54 (dsound.dll proxy + scan for references to joystick-required message) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
