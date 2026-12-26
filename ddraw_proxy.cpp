@@ -1752,162 +1752,34 @@ static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
     return g_orig_joyGetPosEx(realId, info);
 }
 
-static uint8_t* g_trJoyNumDevs = NULL;
-static uint8_t* g_trJoyDevCaps = NULL;
-static uint8_t* g_trJoyPosEx = NULL;
-
-// Patch the first 6 bytes of a MUSIC.dll joy function (55 89 E5 83 EC 18 = push ebp; mov ebp,esp; sub esp,18h)
-// with a 5-byte JMP + NOP, and rebuild those 6 bytes in a trampoline followed by a jump back to target+6.
-static bool MakeInlineHook6(void* target, void* hook, uint8_t** outTramp, const char* name) {
-    unsigned char* t = (unsigned char*)target;
-    if (!(t[0] == 0x55 && t[1] == 0x89 && t[2] == 0xE5)) {
-        LogMsg("[JOY] %s unexpected prologue: %02X %02X %02X %02X %02X %02X\n", name, t[0], t[1], t[2], t[3], t[4], t[5]);
-        return false;
-    }
-    uint8_t* tr = (uint8_t*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-    if (!tr) return false;
-    memcpy(tr, t, 6);
-    tr[6] = 0xE9;
-    int32_t back = (int32_t)((uint8_t*)target + 6 - (tr + 11));
-    memcpy(tr + 7, &back, 4);
-    DWORD oldProt = 0;
-    if (!VirtualProtect(t, 6, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
-    t[0] = 0xE9;
-    int32_t rel = (int32_t)((uint8_t*)hook - (t + 5));
-    memcpy(t + 1, &rel, 4);
-    t[5] = 0x90;
-    VirtualProtect(t, 6, oldProt, &oldProt);
-    FlushInstructionCache(GetCurrentProcess(), t, 6);
-    *outTramp = tr;
-    return true;
-}
-
+// v58: the joystick check (0x49A650) calls through these three .data slots:
+//   0x4DC258 = joyGetNumDevs, 0x4DC25C = joyGetDevCapsA, 0x4DC260 = joyGetPosEx
+// They did not point at MUSIC.dll's exports, so replace the slots themselves.
 static DWORD WINAPI WinmmHookThread(LPVOID) {
-    // TIE95's joyGet* imports are not plain IAT pointers (SteamStub redirects them), so
-    // hook the MUSIC.dll exported functions themselves with a small inline detour.
-    for (int i = 0; i < 30000; ++i) {
-        HMODULE hMusic = GetModuleHandleA("MUSIC.dll");
-        if (hMusic) {
-            void* f1 = (void*)GetProcAddress(hMusic, "joyGetNumDevs");
-            void* f2 = (void*)GetProcAddress(hMusic, "joyGetDevCapsA");
-            void* f3 = (void*)GetProcAddress(hMusic, "joyGetPosEx");
-            if (f1 && f2 && f3) {
-                bool ok1 = MakeInlineHook6(f1, (void*)Hooked_JoyGetNumDevs, &g_trJoyNumDevs, "joyGetNumDevs");
-                bool ok2 = MakeInlineHook6(f2, (void*)Hooked_JoyGetDevCapsA, &g_trJoyDevCaps, "joyGetDevCapsA");
-                bool ok3 = MakeInlineHook6(f3, (void*)Hooked_JoyGetPosEx, &g_trJoyPosEx, "joyGetPosEx");
-                LogMsg("[JOY] inline hooks: numdevs=%d caps=%d posex=%d (tr=%p/%p/%p)\n",
-                       (int)ok1, (int)ok2, (int)ok3, g_trJoyNumDevs, g_trJoyDevCaps, g_trJoyPosEx);
-                if (ok1) g_orig_joyGetNumDevs = (JoyNumDevsFn)g_trJoyNumDevs;
-                if (ok2) g_orig_joyGetDevCapsA = (JoyDevCapsAFn)g_trJoyDevCaps;
-                if (ok3) g_orig_joyGetPosEx = (JoyPosExFn)g_trJoyPosEx;
-                if (ok1 || ok2 || ok3) return 0;
-            }
-        }
-        Sleep(10);
-    }
-    LogMsg("[JOY] timeout: MUSIC.dll joy* inline hooks not installed\n");
-    return 0;
-}
-
-// ---- v53: log any MessageBoxA text the game shows (to capture the mysterious first-run popup) ----
-typedef int (WINAPI *MessageBoxAFn)(HWND, LPCSTR, LPCSTR, UINT);
-static MessageBoxAFn g_origMessageBoxA = NULL;
-
-static int WINAPI Hooked_MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uType) {
-    LogMsg("[MSGBOX] cap='%s' text='%s'\n", lpCaption ? lpCaption : "", lpText ? lpText : "");
-    if (!g_origMessageBoxA) return 0;
-    return g_origMessageBoxA(hWnd, lpText, lpCaption, uType);
-}
-
-static DWORD WINAPI MsgBoxHookThread(LPVOID) {
-    for (int i = 0; i < 6000; ++i) {
-        HMODULE hUser = GetModuleHandleA("user32.dll");
-        if (hUser) {
-            void* fn = (void*)GetProcAddress(hUser, "MessageBoxA");
-            if (fn) {
-                int n = PatchPointerInModule(GetModuleHandleA(NULL), fn, (void*)Hooked_MessageBoxA, "MSGBOX-IAT");
-                if (n > 0) {
-                    g_origMessageBoxA = (MessageBoxAFn)fn;
-                    LogMsg("[MSGBOX] MessageBoxA hooked (%d slot)\n", n);
-                    return 0;
-                }
+    for (int i = 0; i < 60000; ++i) {
+        uint32_t* pNum  = (uint32_t*)0x004DC258u;
+        uint32_t* pCaps = (uint32_t*)0x004DC25Cu;
+        uint32_t* pPos  = (uint32_t*)0x004DC260u;
+        if (*pNum && *pCaps && *pPos) {
+            LogMsg("[JOY] slots before: num=%08X caps=%08X pos=%08X\n", *pNum, *pCaps, *pPos);
+            g_orig_joyGetNumDevs = (JoyNumDevsFn)(uintptr_t)*pNum;
+            g_orig_joyGetDevCapsA = (JoyDevCapsAFn)(uintptr_t)*pCaps;
+            g_orig_joyGetPosEx = (JoyPosExFn)(uintptr_t)*pPos;
+            DWORD oldProt = 0;
+            if (VirtualProtect(pNum, 12, PAGE_READWRITE, &oldProt)) {
+                *pNum  = (uint32_t)(uintptr_t)Hooked_JoyGetNumDevs;
+                *pCaps = (uint32_t)(uintptr_t)Hooked_JoyGetDevCapsA;
+                *pPos  = (uint32_t)(uintptr_t)Hooked_JoyGetPosEx;
+                VirtualProtect(pNum, 12, oldProt, &oldProt);
+                LogMsg("[JOY] IAT slots 0x4DC258/5C/60 hooked -> %p/%p/%p\n",
+                       (void*)Hooked_JoyGetNumDevs, (void*)Hooked_JoyGetDevCapsA, (void*)Hooked_JoyGetPosEx);
+                return 0;
             }
         }
         Sleep(5);
     }
-    LogMsg("[MSGBOX] MessageBoxA slot not found\n");
+    LogMsg("[JOY] timeout: slots 0x4DC258/5C/60 not filled\n");
     return 0;
-}
-
-// ---- v54: find code that references the "You need a joystick" strings ----
-static void ScanJoystickMsgRefs() {
-    uint32_t needles[2] = { 0x004F4088u, 0x004F40B4u };   // "You need a joystick...", "Please check your joystick..."
-    const char* names[2] = { "NEEDJOY", "CHECKJOY" };
-    uint8_t* textStart = (uint8_t*)0x00401000u;
-    size_t textSize = 0x000DA860u;
-    for (int t = 0; t < 2; ++t) {
-        int hits = 0;
-        for (size_t i = 0; i + 4 <= textSize; ++i) {
-            uint32_t v; memcpy(&v, textStart + i, 4);
-            if (v == needles[t]) {
-                uint32_t va = (uint32_t)(uintptr_t)(textStart + i);
-                LogMsg("[JOYREF] %-8s at 0x%08X bytes:", names[t], va);
-                size_t a = (i >= 24) ? i - 24 : 0;
-                size_t b = (i + 40 <= textSize) ? i + 40 : textSize;
-                for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
-                LogMsg("\n");
-                if (++hits >= 6) break;
-            }
-        }
-        LogMsg("[JOYREF] %s hits=%d\n", names[t], hits);
-    }
-}
-
-// ---- v55: dump the joystick-required message routine and find its callers ----
-static void DumpJoyCodeV55() {
-    uint8_t* start = (uint8_t*)0x0049CC00u;
-    size_t len = 0x800;
-    FILE* f = NULL;
-    fopen_s(&f, "tie95_joycode.bin", "wb");
-    if (f) {
-        fwrite(start, 1, len, f);
-        fclose(f);
-        LogMsg("[JOYDUMP] wrote tie95_joycode.bin 0x%X bytes from 0x%08X\n", (unsigned)len, (uint32_t)(uintptr_t)start);
-    }
-    uint8_t* textStart = (uint8_t*)0x00401000u;
-    size_t textSize = 0x000DA860u;
-    int hits = 0;
-    for (size_t i = 0; i + 5 <= textSize; ++i) {
-        if (textStart[i] != 0xE8) continue;
-        int32_t rel; memcpy(&rel, textStart + i + 1, 4);
-        uint32_t tgt = (uint32_t)(uintptr_t)(textStart + i + 5) + (uint32_t)rel;
-        if (tgt >= 0x0049CC00u && tgt < 0x0049D400u) {
-            LogMsg("[JOYCALL] call at 0x%08X -> 0x%08X ; bytes:", (uint32_t)(uintptr_t)(textStart + i), tgt);
-            size_t a = (i >= 16) ? i - 16 : 0;
-            size_t b = (i + 28 <= textSize) ? i + 28 : textSize;
-            for (size_t k = a; k < b; ++k) LogMsg(" %02X", textStart[k]);
-            LogMsg("\n");
-            if (++hits >= 24) break;
-        }
-    }
-    LogMsg("[JOYCALL] hits=%d\n", hits);
-}
-
-// ---- v56: dump the code around the callers (0x499800) and helper functions (0x49C800) ----
-static void DumpJoyCallersV56() {
-    struct { uint32_t va; size_t len; const char* name; } dumps[] = {
-        { 0x0049A000u, 0xA00u, "tie95_joycheck.bin" },
-        { 0x0048C400u, 0x300u, "tie95_joycd.bin" },
-    };
-    for (int i = 0; i < 2; ++i) {
-        FILE* f = NULL;
-        fopen_s(&f, dumps[i].name, "wb");
-        if (f) {
-            fwrite((void*)(uintptr_t)dumps[i].va, 1, dumps[i].len, f);
-            fclose(f);
-            LogMsg("[JOYDUMP2] wrote %s 0x%X bytes from 0x%08X\n", dumps[i].name, (unsigned)dumps[i].len, dumps[i].va);
-        }
-    }
 }
 
 static DWORD WINAPI InitThread(LPVOID) {
@@ -1956,7 +1828,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v57 (dsound.dll proxy + dump joystick-check function 0x49A640 area) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v58 (dsound.dll proxy + hook joystick IAT slots 0x4DC258/5C/60) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
