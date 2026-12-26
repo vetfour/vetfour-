@@ -1671,6 +1671,85 @@ static void DumpMsgLogCode() {
 // ---- v75: dump 0x0041D6D0 (40B) + 0x0042EC90..0x0042EE20 (Message Log row drawer) ----
 
 // ---- v76: dump 0x00457280..0x00457520 (Message Log left msg x=1 + right timestamp x=593) ----
+
+// ---- v77: Message Log (L key) Korean hook at 0x00457392 (push eax; call [0x5918E4]) ----
+extern "C" { char* g_mlogSkipPtr = NULL; }
+extern "C" int __cdecl MsgLogCharHook(int c, const char* curPtr) {
+    (void)c;
+    if (!curPtr) return 0;
+    if ((uintptr_t)curPtr < 0x00400000u || (uintptr_t)curPtr > 0x7FFFFFFFu) return 0;
+    short xBefore = *(short*)ADDR_F_HUD_CURSOR_X;
+    if (xBefore > 16) return 0;   // only trigger at the start of a Message Log line (x=1)
+    const char* s = curPtr;
+    size_t len = strlen(s);
+    if (len < 2 || len > 240) return 0;
+
+    const std::wstring* ko = LookupFlightDict(s);
+    if (!ko && (s[len - 1] == '.' || s[len - 1] == '!' || s[len - 1] == '?')) {
+        std::string tmp(s, len - 1);
+        ko = LookupFlightDict(tmp.c_str());
+    }
+    const wchar_t* pat = NULL;
+    if (!ko) {
+        pat = TranslateMessagePattern(s);
+        if (!pat) return 0;
+    }
+    const wchar_t* text = ko ? ko->c_str() : pat;
+    if (!RenderWideToFlight(text)) return 0;
+    g_mlogSkipPtr = (char*)(s + len - 1);
+    static int g_mlogOkLogs = 0;
+    if (g_mlogOkLogs < 30) { ++g_mlogOkLogs; LogMsg("[MLOGKO] x=%d y=%d '%s' -> ok\n", (int)xBefore, (int)*(short*)ADDR_F_HUD_CURSOR_Y, s); }
+    return 1;
+}
+
+static void __declspec(naked) MsgLogCharStub() {
+    __asm {
+        pushfd
+        pushad
+        push esi
+        push eax
+        call MsgLogCharHook
+        add esp, 8
+        test eax, eax
+        jz mlog_orig
+        popad
+        mov esi, dword ptr [g_mlogSkipPtr]
+        popfd
+        push eax
+        mov eax, 0x00457399
+        jmp eax
+    mlog_orig:
+        popad
+        popfd
+        push eax
+        mov edx, 0x005918E4
+        mov eax, dword ptr [edx]
+        call eax
+        mov eax, 0x00457399
+        jmp eax
+    }
+}
+
+static void InstallMsgLogHook() {
+    uint8_t* target = (uint8_t*)0x00457392u;
+    static const uint8_t kExp[7] = {0x50, 0xFF, 0x15, 0xE4, 0x18, 0x59, 0x00};
+    if (memcmp(target, kExp, 7) != 0) {
+        LogMsg("[ERR] Unexpected bytes at Message Log char call 0x457392: %02X %02X %02X %02X %02X %02X %02X\n",
+               target[0], target[1], target[2], target[3], target[4], target[5], target[6]);
+        return;
+    }
+    DWORD oldProt = 0;
+    VirtualProtect(target, 7, PAGE_EXECUTE_READWRITE, &oldProt);
+    target[0] = 0xE9;
+    int32_t rel = (int32_t)((uint8_t*)MsgLogCharStub - (target + 5));
+    memcpy(target + 1, &rel, 4);
+    target[5] = 0x90;
+    target[6] = 0x90;
+    VirtualProtect(target, 7, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, 7);
+    LogMsg("[OK] Installed Message Log Korean hook at 0x00457392!\n");
+}
+
 static void DumpMsgLogExact() {
     uint8_t* p = (uint8_t*)0x00457280u;
     size_t n = 0x2A0;
@@ -2312,7 +2391,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallFlightDrawCharHook();
             ScanTextRefsV31();
             CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
-            DumpMsgLogExact();
+            InstallMsgLogHook();
             DumpMsgRendererV35();
             InstallMsgCharHook();
             InstallSetCursorHook();
@@ -2342,7 +2421,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v76 (v70 + dump 0x457280..0x457520 Message Log) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v77 (v70 + Message Log L-key Korean hook at 0x457392) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
