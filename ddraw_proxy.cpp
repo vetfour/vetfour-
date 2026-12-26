@@ -1752,86 +1752,60 @@ static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
     return g_orig_joyGetPosEx(realId, info);
 }
 
+static uint8_t* g_trJoyNumDevs = NULL;
+static uint8_t* g_trJoyDevCaps = NULL;
+static uint8_t* g_trJoyPosEx = NULL;
+
+// Patch the first 6 bytes of a MUSIC.dll joy function (55 89 E5 83 EC 18 = push ebp; mov ebp,esp; sub esp,18h)
+// with a 5-byte JMP + NOP, and rebuild those 6 bytes in a trampoline followed by a jump back to target+6.
+static bool MakeInlineHook6(void* target, void* hook, uint8_t** outTramp, const char* name) {
+    unsigned char* t = (unsigned char*)target;
+    if (!(t[0] == 0x55 && t[1] == 0x89 && t[2] == 0xE5)) {
+        LogMsg("[JOY] %s unexpected prologue: %02X %02X %02X %02X %02X %02X\n", name, t[0], t[1], t[2], t[3], t[4], t[5]);
+        return false;
+    }
+    uint8_t* tr = (uint8_t*)VirtualAlloc(NULL, 64, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!tr) return false;
+    memcpy(tr, t, 6);
+    tr[6] = 0xE9;
+    int32_t back = (int32_t)((uint8_t*)target + 6 - (tr + 11));
+    memcpy(tr + 7, &back, 4);
+    DWORD oldProt = 0;
+    if (!VirtualProtect(t, 6, PAGE_EXECUTE_READWRITE, &oldProt)) return false;
+    t[0] = 0xE9;
+    int32_t rel = (int32_t)((uint8_t*)hook - (t + 5));
+    memcpy(t + 1, &rel, 4);
+    t[5] = 0x90;
+    VirtualProtect(t, 6, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), t, 6);
+    *outTramp = tr;
+    return true;
+}
+
 static DWORD WINAPI WinmmHookThread(LPVOID) {
-    // TIE95.EXE imports joyGetNumDevs / joyGetDevCapsA / joyGetPosEx from MUSIC.dll
-    // (not from winmm.dll), so hook the TIE95 IAT slots pointing at MUSIC's exports.
-    for (int i = 0; i < 60000; ++i) {
+    // TIE95's joyGet* imports are not plain IAT pointers (SteamStub redirects them), so
+    // hook the MUSIC.dll exported functions themselves with a small inline detour.
+    for (int i = 0; i < 30000; ++i) {
         HMODULE hMusic = GetModuleHandleA("MUSIC.dll");
-        if (i == 0 || i == 20 || i == 200 || i == 1500) LogMsg("[JOYDIAG] i=%d hMusic=%p\n", i, hMusic);
         if (hMusic) {
             void* f1 = (void*)GetProcAddress(hMusic, "joyGetNumDevs");
             void* f2 = (void*)GetProcAddress(hMusic, "joyGetDevCapsA");
             void* f3 = (void*)GetProcAddress(hMusic, "joyGetPosEx");
-            if (i < 3 || i == 200) LogMsg("[JOYDIAG] MUSIC exports: numdevs=%p caps=%p posex=%p\n", f1, f2, f3);
-            if (i == 1) {
-                unsigned char* b;
-                if (f1) { b = (unsigned char*)f1; LogMsg("[JOYDIAG] bytes numdevs: %02X %02X %02X %02X %02X %02X %02X %02X\n", b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]); }
-                if (f2) { b = (unsigned char*)f2; LogMsg("[JOYDIAG] bytes caps: %02X %02X %02X %02X %02X %02X %02X %02X\n", b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]); }
-                if (f3) { b = (unsigned char*)f3; LogMsg("[JOYDIAG] bytes posex: %02X %02X %02X %02X %02X %02X %02X %02X\n", b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7]); }
-                uint32_t lo = (uint32_t)(uintptr_t)hMusic, hi = lo + 0x20000;
-                int hits = 0; HMODULE hM = GetModuleHandleA(NULL);
-                uint8_t* base = (uint8_t*)hM; IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
-                IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
-                uint8_t* end = base + nt->OptionalHeader.SizeOfImage;
-                uint8_t* p = base;
-                while (p < end) {
-                    MEMORY_BASIC_INFORMATION mbi;
-                    if (!VirtualQuery(p, &mbi, sizeof(mbi))) break;
-                    uint8_t* re = (uint8_t*)mbi.BaseAddress + mbi.RegionSize; if (re > end) re = end;
-                    if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
-                        for (uint8_t* q = p; q + 4 <= re; q += 4) {
-                            uint32_t v = *(uint32_t*)q;
-                            if (v >= lo && v < hi) { if (hits < 40) LogMsg("[JOYDIAG] ptr to MUSIC at 0x%08X = 0x%08X\n", (uint32_t)(uintptr_t)q, v); ++hits; }
-                        }
-                    }
-                    p = re;
-                }
-                LogMsg("[JOYDIAG] main module pointers into MUSIC range: %d\n", hits);
-            }
-            if (i == 1) {
-                // dump MUSIC export names (name -> RVA) to match with IAT values
-                uint8_t* mb = (uint8_t*)hMusic;
-                IMAGE_DOS_HEADER* mdos = (IMAGE_DOS_HEADER*)mb;
-                IMAGE_NT_HEADERS* mnt = (IMAGE_NT_HEADERS*)(mb + mdos->e_lfanew);
-                IMAGE_DATA_DIRECTORY ed = mnt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-                if (ed.VirtualAddress && ed.Size) {
-                    IMAGE_EXPORT_DIRECTORY* exp = (IMAGE_EXPORT_DIRECTORY*)(mb + ed.VirtualAddress);
-                    DWORD* names = (DWORD*)(mb + exp->AddressOfNames);
-                    WORD* ords = (WORD*)(mb + exp->AddressOfNameOrdinals);
-                    DWORD* funcs = (DWORD*)(mb + exp->AddressOfFunctions);
-                    for (DWORD k = 0; k < exp->NumberOfNames && k < 32; ++k) {
-                        const char* nm = (const char*)(mb + names[k]);
-                        DWORD rva = funcs[ords[k]];
-                        LogMsg("[JOYDIAG] export %s = 0x%08X\n", nm, (uint32_t)(uintptr_t)(mb + rva));
-                    }
-                }
-                // bytes at candidate IAT slots in .data around 0x004DC254..0x004DC270
-                uint32_t cand[] = { 0x004DC254, 0x004DC268, 0x004DC26C, 0x004DC270 };
-                for (int c = 0; c < 4; ++c) {
-                    uint32_t v = *(uint32_t*)cand[c];
-                    if (v >= 0x10000) {
-                        unsigned char* b = (unsigned char*)(uintptr_t)v;
-                        LogMsg("[JOYDIAG] slot 0x%08X -> 0x%08X bytes: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X\n",
-                               cand[c], v, b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11]);
-                    }
-                }
-            }
-            HMODULE hMain = GetModuleHandleA(NULL);
-            int n = 0;
-            if (f1) n += PatchPointerInModule(hMain, f1, (void*)Hooked_JoyGetNumDevs, "JOY-IAT");
-            if (f2) n += PatchPointerInModule(hMain, f2, (void*)Hooked_JoyGetDevCapsA, "JOY-IAT");
-            if (f3) n += PatchPointerInModule(hMain, f3, (void*)Hooked_JoyGetPosEx, "JOY-IAT");
-            if (n > 0) {
-                g_orig_joyGetNumDevs = (JoyNumDevsFn)f1;
-                g_orig_joyGetDevCapsA = (JoyDevCapsAFn)f2;
-                g_orig_joyGetPosEx = (JoyPosExFn)f3;
-                LogMsg("[JOY] MUSIC.dll joy* exports hooked in TIE95 IAT (%d slots)\n", n);
-                return 0;
+            if (f1 && f2 && f3) {
+                bool ok1 = MakeInlineHook6(f1, (void*)Hooked_JoyGetNumDevs, &g_trJoyNumDevs, "joyGetNumDevs");
+                bool ok2 = MakeInlineHook6(f2, (void*)Hooked_JoyGetDevCapsA, &g_trJoyDevCaps, "joyGetDevCapsA");
+                bool ok3 = MakeInlineHook6(f3, (void*)Hooked_JoyGetPosEx, &g_trJoyPosEx, "joyGetPosEx");
+                LogMsg("[JOY] inline hooks: numdevs=%d caps=%d posex=%d (tr=%p/%p/%p)\n",
+                       (int)ok1, (int)ok2, (int)ok3, g_trJoyNumDevs, g_trJoyDevCaps, g_trJoyPosEx);
+                if (ok1) g_orig_joyGetNumDevs = (JoyNumDevsFn)g_trJoyNumDevs;
+                if (ok2) g_orig_joyGetDevCapsA = (JoyDevCapsAFn)g_trJoyDevCaps;
+                if (ok3) g_orig_joyGetPosEx = (JoyPosExFn)g_trJoyPosEx;
+                if (ok1 || ok2 || ok3) return 0;
             }
         }
         Sleep(10);
     }
-    LogMsg("[JOY] timeout: MUSIC.dll joy* IAT slots not found\n");
+    LogMsg("[JOY] timeout: MUSIC.dll joy* inline hooks not installed\n");
     return 0;
 }
 
@@ -1878,7 +1852,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v51 (dsound.dll proxy + joystick diag: MUSIC export table + IAT slot bytes) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v52 (dsound.dll proxy + inline hooks on MUSIC.dll joyGet* exports) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
