@@ -953,6 +953,27 @@ static void InstallSetCursorHook() {
     LogMsg("[OK] Hooked SetCursorXY 0x%08X\n", ADDR_SETCURSOR);
 }
 
+
+static void DumpMsgRendererV35() {
+    struct Range { uint32_t start; uint32_t len; };
+    Range ranges[] = {
+        { 0x00456540u, 0x0600u },   // around [CUR RA=0x00456643 / 0x0045695E] message line
+        { 0x0041D700u, 0x0100u },   // RA 0x41D7A9 region
+        { 0x0042DD80u, 0x0100u },   // RA 0x42DDE3 region
+    };
+    FILE* bf = NULL;
+    fopen_s(&bf, "tie95_msg_code.bin", "wb");
+    if (bf) {
+        for (size_t i = 0; i < sizeof(ranges)/sizeof(ranges[0]); ++i) {
+            fwrite(&ranges[i].start, 4, 1, bf);
+            fwrite(&ranges[i].len, 4, 1, bf);
+            fwrite((void*)ranges[i].start, 1, ranges[i].len, bf);
+        }
+        fclose(bf);
+        LogMsg("[OK] Wrote tie95_msg_code.bin\n");
+    }
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -968,6 +989,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             ScanTextRefsV31();
             CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
             InstallSetCursorHook();
+            DumpMsgRendererV35();
                         // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -994,7 +1016,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v34 (dsound.dll proxy + SetCursorXY RA probe) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v35 (dsound.dll proxy + message renderer code dump) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
