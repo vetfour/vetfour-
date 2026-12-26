@@ -1896,8 +1896,8 @@ static void DumpJoyCodeV55() {
 // ---- v56: dump the code around the callers (0x499800) and helper functions (0x49C800) ----
 static void DumpJoyCallersV56() {
     struct { uint32_t va; size_t len; const char* name; } dumps[] = {
-        { 0x00499800u, 0x600u, "tie95_joycalls.bin" },
-        { 0x0049C800u, 0x400u, "tie95_joyhelp.bin" },
+        { 0x0049A000u, 0xA00u, "tie95_joycheck.bin" },
+        { 0x0048C400u, 0x300u, "tie95_joycd.bin" },
     };
     for (int i = 0; i < 2; ++i) {
         FILE* f = NULL;
@@ -1956,7 +1956,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v56 (dsound.dll proxy + dump joystick caller code 0x499800 & helpers 0x49C800) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v57 (dsound.dll proxy + dump joystick-check function 0x49A640 area) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
