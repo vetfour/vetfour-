@@ -1855,7 +1855,8 @@ static MMRESULT WINAPI Hooked_JoyGetDevCapsA(UINT id, LPJOYCAPSA caps, UINT cb) 
         caps->wRmin = 0; caps->wRmax = 65535;
         caps->wUmin = 0; caps->wUmax = 65535;
         caps->wVmin = 0; caps->wVmax = 65535;
-        caps->wMaxAxes = 4; caps->wMaxButtons = 8;
+        caps->wMaxAxes = 4; caps->wMaxButtons = 24;   // v65: game reads (wMaxButtons>>4)&1 as its "has POV" flag
+        caps->wCaps = 0x01 | 0x02 | 0x04 | 0x08 | 0x10 | 0x20 | 0x40;  // HASZ|HASR|HASU|HASV|HASPOV|POV4DIR|POVCENTERED
         caps->wPeriodMin = 10; caps->wPeriodMax = 1000;
         static int nlogc = 0;
         if (nlogc++ < 4) LogMsg("[SWDI] joyGetDevCapsA id=%u -> bridge caps\n", id);
@@ -2107,7 +2108,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v64 (dsound.dll proxy + map slider0 throttle to dwZpos) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v65 (dsound.dll proxy + caps flags so the game uses POV hat) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
