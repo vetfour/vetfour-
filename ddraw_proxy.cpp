@@ -625,6 +625,7 @@ static bool RenderWideToFlight(const wchar_t* ws) {
     return true;
 }
 
+static void DumpFlightCodeV24();
 static void __cdecl Hooked_FlightDrawText(const char* s) {
     if (!g_origFlightDrawText) return;
     if (!s || !*s) { g_origFlightDrawText(s); return; }
