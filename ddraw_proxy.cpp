@@ -1667,6 +1667,27 @@ static void DumpMsgLogCode() {
 
 
 // ---- v74: dump Message Log renderer (0x0042E6C0..0x0042E8C0) hex bytes into log ----
+
+// ---- v75: dump 0x0041D6D0 (40B) + 0x0042EC90..0x0042EE20 (Message Log row drawer) ----
+static void DumpMsgLogRowFn() {
+    struct R { uint32_t addr; size_t len; const char* tag; };
+    R rs[] = {
+        { 0x0041D6D0u, 0x40,  "MLOG-6D0" },
+        { 0x0042EC90u, 0x180, "MLOG-EC90" },
+    };
+    for (int r = 0; r < 2; ++r) {
+        uint8_t* p = (uint8_t*)rs[r].addr;
+        LogMsg("[%s] 0x%08X len=0x%X\n", rs[r].tag, (unsigned)rs[r].addr, (unsigned)rs[r].len);
+        for (size_t i = 0; i < rs[r].len; i += 16) {
+            char buf[128];
+            int k = sprintf_s(buf, "%08X: ", (unsigned)(rs[r].addr + i));
+            for (size_t j = 0; j < 16 && i + j < rs[r].len; ++j)
+                k += sprintf_s(buf + k, sizeof(buf) - k, "%02X ", p[i + j]);
+            LogMsg("[%s] %s\n", rs[r].tag, buf);
+        }
+    }
+}
+
 static void DumpMsgLogBody() {
     uint8_t* p = (uint8_t*)0x0042E6C0u;
     size_t n = 0x200;
@@ -2276,7 +2297,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallFlightDrawCharHook();
             ScanTextRefsV31();
             CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
-            DumpMsgLogBody();
+            DumpMsgLogRowFn();
             DumpMsgRendererV35();
             InstallMsgCharHook();
             InstallSetCursorHook();
@@ -2306,7 +2327,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v74 (v70 + dump 0x42E6C0..0x42E8C0 for Message Log hook) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v75 (v70 + dump 0x41D6D0 & 0x42EC90 for Message Log hook) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
