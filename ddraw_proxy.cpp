@@ -1022,7 +1022,8 @@ nothandled:
         popad
         popfd
         push eax
-        call dword ptr [0x5918e4]
+        mov eax, dword ptr [0x5918E4]
+        call eax
         mov eax, 0x004565A8
         jmp eax
     }
