@@ -871,8 +871,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             InstallFlightDrawTextHook();
             InstallFlightMeasureHook();
             InstallFlightDrawCharHook();
-            DumpCodeV29();
-            // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
+                        // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
         Sleep(100);
