@@ -1031,6 +1031,34 @@ static const wchar_t* TranslateMessagePattern(const char* s) {
     return NULL;
 }
 
+
+static int g_lastMsgX = 0, g_lastMsgY = 0, g_lastMsgW = 0, g_lastMsgH = 0;
+
+static void EraseLastKoreanMessage() {
+    if (g_lastMsgW <= 0 || g_lastMsgH <= 0) return;
+    uint8_t* fbBase = *(uint8_t**)ADDR_F_HUD_FB;
+    uint32_t* lines = (uint32_t*)ADDR_F_HUD_LINES16;
+    if (!fbBase || (uintptr_t)fbBase < 0x10000) return;
+    int x0 = g_lastMsgX, x1 = g_lastMsgX + g_lastMsgW;
+    if (x0 < 0) x0 = 0;
+    if (x1 > 640) x1 = 640;
+    if (x1 <= x0) return;
+    int midY = g_lastMsgY + g_lastMsgH / 2;
+    if (midY < 0 || midY >= 480) return;
+    uint16_t* row = (uint16_t*)(fbBase + lines[midY]);
+    std::unordered_map<uint16_t,int> freq;
+    for (int x = x0; x < x1; ++x) freq[row[x]]++;
+    uint16_t bg = row[x0]; int best = -1;
+    for (auto& kv : freq) if (kv.second > best) { best = kv.second; bg = kv.first; }
+    for (int y = g_lastMsgY; y < g_lastMsgY + g_lastMsgH && y < 480; ++y) {
+        if (y < 0) continue;
+        uint16_t* r = (uint16_t*)(fbBase + lines[y]);
+        for (int x = x0; x < x1; ++x) r[x] = bg;
+    }
+    static int g_eraseLogs = 0;
+    if (g_eraseLogs < 20) { ++g_eraseLogs; LogMsg("[MSGERASE] rect x=%d y=%d w=%d h=%d bg=0x%04X\n", g_lastMsgX, g_lastMsgY, g_lastMsgW, g_lastMsgH, bg); }
+}
+
 extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
     static int g_msgCalls = 0;
     if (g_msgCalls < 40) { ++g_msgCalls; LogMsg("[MSGCALL] c=%d(0x%02X) count=%d s='%s'\n", c, (unsigned char)c, count, curPtr ? curPtr : "(null)"); }
@@ -1050,7 +1078,12 @@ extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
         pat = TranslateMessagePattern(s);
         if (!pat) return 0;
     }
+    EraseLastKoreanMessage();
+    short xBefore = *(short*)ADDR_F_HUD_CURSOR_X;
+    short yBefore = *(short*)ADDR_F_HUD_CURSOR_Y;
     if (!RenderWideToFlight(ko ? ko->c_str() : pat)) return 0;
+    short xAfter = *(short*)ADDR_F_HUD_CURSOR_X;
+    g_lastMsgX = xBefore; g_lastMsgY = yBefore; g_lastMsgW = (int)(xAfter - xBefore); g_lastMsgH = 30;
     size_t len = strlen(s);
     if (len == 0) return 0;
     g_msgSkipPtr = (char*)(s + len - 1);   // loop does inc esi after this, so land on the NUL
@@ -1153,7 +1186,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v41 (dsound.dll proxy + message pattern translation: New craft alert) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v42 (dsound.dll proxy + erase previous Korean message before new one) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
