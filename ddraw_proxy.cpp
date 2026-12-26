@@ -977,9 +977,11 @@ static void DumpMsgRendererV35() {
 // ---- v37: hook the message-line char loop at 0x4565a1 (push eax; call [0x5918e4]) ----
 extern "C" { char* g_msgSkipPtr = NULL; }
 
-extern "C" int __cdecl MsgCharHook(int c, const char* nextPtr, int count) {
-    if (count != 0 || !nextPtr) return 0;
-    const char* s = nextPtr - 1;
+extern "C" int __cdecl MsgCharHook(int c, const char* curPtr, int count) {
+    static int g_msgCalls = 0;
+    if (g_msgCalls < 40) { ++g_msgCalls; LogMsg("[MSGCALL] c=%d(0x%02X) count=%d s='%s'\n", c, (unsigned char)c, count, curPtr ? curPtr : "(null)"); }
+    if (count != 0 || !curPtr) return 0;
+    const char* s = curPtr;
     if ((uintptr_t)s < 0x00400000u || (uintptr_t)s > 0x7FFFFFFFu) return 0;
     const std::wstring* ko = LookupFlightDict(s);
     if (!ko) {
@@ -1092,7 +1094,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v38 (dsound.dll proxy + message-line Korean hook, skip pointer fix) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v39 (dsound.dll proxy + message-line Korean hook, curPtr fix + call log) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
