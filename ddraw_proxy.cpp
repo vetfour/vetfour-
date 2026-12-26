@@ -1892,7 +1892,7 @@ static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
             LogMsg("[SWDI] state x=%ld y=%ld z=%ld rx=%ld ry=%ld rz=%ld sl0=%ld sl1=%ld btn0=0x%02X pov0=%lu\n",
                    js.lX, js.lY, js.lZ, js.lRx, js.lRy, js.lRz, js.rglSlider[0], js.rglSlider[1], (unsigned)js.rgbButtons[0], (unsigned long)js.rgdwPOV[0]);
         }
-        #define SW_SC(v) ((DWORD)(( (long)(v) + 32768 < 0 ) ? 0 : ( (long)(v) + 32768 > 65535 ? 65535 : (long)(v) + 32768 )))
+        #define SW_SC(v) ((DWORD)(( (long)(v) < 0 ) ? ((long)(v) + 32768) : ( (long)(v) > 65535 ? 65535 : (long)(v) )))
         info->dwXpos = SW_SC(js.lX);
         info->dwYpos = SW_SC(js.lY);
         info->dwZpos = SW_SC(js.lZ);
@@ -2091,7 +2091,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v61 (dsound.dll proxy + DirectInput bridge to SideWinder when winmm hides it) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v62 (dsound.dll proxy + fix DirectInput axis scaling 0..65535) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
