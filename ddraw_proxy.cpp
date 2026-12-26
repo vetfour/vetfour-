@@ -1781,12 +1781,40 @@ static DWORD WINAPI WinmmHookThread(LPVOID) {
                     if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
                         for (uint8_t* q = p; q + 4 <= re; q += 4) {
                             uint32_t v = *(uint32_t*)q;
-                            if (v >= lo && v < hi) { if (hits < 12) LogMsg("[JOYDIAG] ptr to MUSIC at 0x%08X = 0x%08X\n", (uint32_t)(uintptr_t)q, v); ++hits; }
+                            if (v >= lo && v < hi) { if (hits < 40) LogMsg("[JOYDIAG] ptr to MUSIC at 0x%08X = 0x%08X\n", (uint32_t)(uintptr_t)q, v); ++hits; }
                         }
                     }
                     p = re;
                 }
                 LogMsg("[JOYDIAG] main module pointers into MUSIC range: %d\n", hits);
+            }
+            if (i == 1) {
+                // dump MUSIC export names (name -> RVA) to match with IAT values
+                uint8_t* mb = (uint8_t*)hMusic;
+                IMAGE_DOS_HEADER* mdos = (IMAGE_DOS_HEADER*)mb;
+                IMAGE_NT_HEADERS* mnt = (IMAGE_NT_HEADERS*)(mb + mdos->e_lfanew);
+                IMAGE_DATA_DIRECTORY ed = mnt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+                if (ed.VirtualAddress && ed.Size) {
+                    IMAGE_EXPORT_DIRECTORY* exp = (IMAGE_EXPORT_DIRECTORY*)(mb + ed.VirtualAddress);
+                    DWORD* names = (DWORD*)(mb + exp->AddressOfNames);
+                    WORD* ords = (WORD*)(mb + exp->AddressOfNameOrdinals);
+                    DWORD* funcs = (DWORD*)(mb + exp->AddressOfFunctions);
+                    for (DWORD k = 0; k < exp->NumberOfNames && k < 32; ++k) {
+                        const char* nm = (const char*)(mb + names[k]);
+                        DWORD rva = funcs[ords[k]];
+                        LogMsg("[JOYDIAG] export %s = 0x%08X\n", nm, (uint32_t)(uintptr_t)(mb + rva));
+                    }
+                }
+                // bytes at candidate IAT slots in .data around 0x004DC254..0x004DC270
+                uint32_t cand[] = { 0x004DC254, 0x004DC268, 0x004DC26C, 0x004DC270 };
+                for (int c = 0; c < 4; ++c) {
+                    uint32_t v = *(uint32_t*)cand[c];
+                    if (v >= 0x10000) {
+                        unsigned char* b = (unsigned char*)(uintptr_t)v;
+                        LogMsg("[JOYDIAG] slot 0x%08X -> 0x%08X bytes: %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X\n",
+                               cand[c], v, b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11]);
+                    }
+                }
             }
             HMODULE hMain = GetModuleHandleA(NULL);
             int n = 0;
@@ -1850,7 +1878,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v50 (dsound.dll proxy + fragment swallow for both hooks + tag logs + joystick diag) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v51 (dsound.dll proxy + joystick diag: MUSIC export table + IAT slot bytes) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
         CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
