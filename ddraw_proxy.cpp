@@ -973,6 +973,79 @@ static void DumpMsgRendererV35() {
     }
 }
 
+
+// ---- v37: hook the message-line char loop at 0x4565a1 (push eax; call [0x5918e4]) ----
+extern "C" { char* g_msgSkipPtr = NULL; }
+
+extern "C" int __cdecl MsgCharHook(int c, const char* nextPtr, int count) {
+    if (count != 0 || !nextPtr) return 0;
+    const char* s = nextPtr - 1;
+    if ((uintptr_t)s < 0x00400000u || (uintptr_t)s > 0x7FFFFFFFu) return 0;
+    const std::wstring* ko = LookupFlightDict(s);
+    if (!ko) {
+        size_t n = strlen(s);
+        if (n > 1 && (s[n-1] == '.' || s[n-1] == '!' || s[n-1] == '?')) {
+            std::string tmp(s, n - 1);
+            ko = LookupFlightDict(tmp.c_str());
+        }
+    }
+    if (!ko) return 0;
+    if (!RenderWideToFlight(ko->c_str())) return 0;
+    g_msgSkipPtr = (char*)(s + strlen(s));
+    static int g_msgHookLogs = 0;
+    if (g_msgHookLogs < 30) { ++g_msgHookLogs; LogMsg("[MSGKO] '%s' -> ok\n", s); }
+    return 1;
+}
+
+__declspec(naked) void MsgCharStub() {
+    __asm {
+        pushfd
+        pushad
+        mov eax, dword ptr [esp+28]
+        mov ecx, dword ptr [esp+4]
+        mov edx, dword ptr [esp]
+        push edx
+        push ecx
+        push eax
+        call MsgCharHook
+        add esp, 12
+        test eax, eax
+        je  nothandled
+        mov ecx, dword ptr [g_msgSkipPtr]
+        mov dword ptr [esp+4], ecx
+        popad
+        popfd
+        push eax
+        mov eax, 0x004565A8
+        jmp eax
+nothandled:
+        popad
+        popfd
+        push eax
+        call dword ptr [0x5918e4]
+        mov eax, 0x004565A8
+        jmp eax
+    }
+}
+
+static void InstallMsgCharHook() {
+    uint8_t* target = (uint8_t*)0x004565A1u;
+    static const uint8_t kExp[7] = {0x50, 0xFF, 0x15, 0xE4, 0x18, 0x59, 0x00};
+    if (memcmp(target, kExp, 7) != 0) {
+        LogMsg("[ERR] Unexpected bytes at message char call 0x4565A1\n");
+        return;
+    }
+    DWORD oldProt = 0;
+    VirtualProtect(target, 7, PAGE_EXECUTE_READWRITE, &oldProt);
+    target[0] = 0xE9;
+    int32_t rel = (int32_t)((uint8_t*)MsgCharStub - (target + 5));
+    memcpy(target + 1, &rel, 4);
+    target[5] = 0x90; target[6] = 0x90;
+    VirtualProtect(target, 7, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, 7);
+    LogMsg("[OK] Installed message-line Korean hook at 0x4565A1\n");
+}
+
 static DWORD WINAPI InitThread(LPVOID) {
     uint8_t* target = (uint8_t*)ADDR_DRAW_STRING;
     static const uint8_t kExpected[7] = {0x83, 0xEC, 0x34, 0x53, 0x55, 0x56, 0x57};
@@ -989,6 +1062,7 @@ static DWORD WINAPI InitThread(LPVOID) {
             CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
             InstallSetCursorHook();
             DumpMsgRendererV35();
+            InstallMsgCharHook();
                         // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
@@ -1015,7 +1089,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LogMsg("=== TIE95 Korean TTF Hook v15 (Clean: no FlightMeasureStr hook, no per-frame log spam) ===\n");
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v36 (dsound.dll proxy + message renderer function start dump) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v37 (dsound.dll proxy + message-line Korean hook) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
