@@ -289,7 +289,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     uint8_t color   = (uint8_t)(*(short*)ADDR_TEXT_COLOR);
     uint8_t* font   = *(uint8_t**)ADDR_CUR_FONT_PTR;
 
-    if (!screen || pitch <= 0 || pitch > 2048 || curY < -64 || curY >= 480 || !ws || !*ws) return;
+    if (!screen || pitch <= 0 || pitch > 2048 || curY < -64 || curY >= 480 || !ws || !*ws) return;  // v84: height bound restored
 
     int rawH = 14;
     if (font) {
@@ -366,7 +366,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
 
     for (int y = 0; y < bmpH; ++y) {
         int dy = curY + y;
-        if (dy < 0 || dy >= 200) continue;   // v83: 8-bit screen is 320x200
+        if (dy < 0 || dy >= 480) continue;   // v84: screen height differs per screen (320x200 briefing vs 640-wide menus); keep v82's bound
         uint8_t* dstRow = screen + dy * pitch;
         uint32_t* srcRow = pixels + y * bmpW;
         for (int x = 0; x < bmpW; ++x) {
@@ -2566,7 +2566,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v83 (Dotum 12px + real 320px wrap width) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v84 (Dotum 12px + per-screen wrap width, height bound restored) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
