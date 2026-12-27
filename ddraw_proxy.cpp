@@ -249,12 +249,13 @@ static HFONT MakeBriefFont(int mode, int px) {
 // v81: which mode/px applies to this 8-bit line. Small text (base <= 12px, rawH 12 -> 11px)
 // gets the selected mode; larger LFD text (19/20 -> 17-18px) keeps v79's Dotum size.
 static void BriefFontChoice(int basePx, int* outMode, int* outPx) {
-    int mode = g_briefMode;
-    if (mode < 1 || mode > 6) mode = 2;
+    // v82: mode 2 (Dotum 12px, +1px over v79) was the one that read best in testing,
+    // so it is fixed. Larger LFD text stays on v79's Dotum size (mode 1).
+    int mode = 2;
     if (basePx > 12) mode = 1;
     int px;
     if (mode == 1) { px = basePx < 9 ? 9 : (basePx > 36 ? 36 : basePx); }
-    else { px = BriefingPx(basePx); }
+    else { px = basePx + 1; if (px < 10) px = 10; if (px > 36) px = 36; }
     *outMode = mode;
     *outPx = px;
 }
@@ -2554,7 +2555,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v81 (fit-to-screen 8-bit briefing font/size via tie95_font.txt) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v82 (Dotum 12px fixed + fit-to-screen briefing text) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
