@@ -319,7 +319,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     if (drawPx <= 12 && !forced) {
         int fitPx = 0; { int m, p; BriefFontChoice(drawPx, &m, &p); fitPx = p; }
         int basePx = drawPx < 10 ? 10 : drawPx;
-        int limitW = (int)pitch - 2;
+        int limitW = (pitch <= 320) ? (int)pitch - 40 : (int)pitch - 2;   // v87: stay inside the briefing text box
         int tries = 0;
         while (curX + sz.cx > limitW && fitPx > basePx && tries < 6) {
             --fitPx; ++tries;
@@ -479,7 +479,8 @@ static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
     // v83: the 8-bit briefing screen is 320x200, not 640 wide. Wrap to the real screen edge.
     short pitch = *(short*)ADDR_SCREEN_PITCH;
     if (pitch <= 0 || pitch > 640) pitch = 320;
-    int maxW = (int)pitch - 2 - startX;
+    int rightEdge = (pitch <= 320) ? (int)pitch - 40 : (int)pitch - 2;   // v87: briefing text box ends ~40px inside the 320px screen
+    int maxW = rightEdge - startX;
     if (maxW < 80) maxW = 80;
     static bool g_geomLogged = false;
     if (!g_geomLogged) { g_geomLogged = true; LogMsg("[GEOM] pitch=%d maxW=%d startX=%d\n", (int)pitch, maxW, (int)startX); }
@@ -2573,7 +2574,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v86 (v84 + 1px upward nudge for 12px briefing text) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v87 (wrap inside the 320px briefing text box, ~280 right edge) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
