@@ -237,6 +237,7 @@ static HFONT MakeBriefFont(int mode, int px) {
         int weight = FW_NORMAL;
         if (mode == 3 || mode == 4) { face = L"Gulim"; weight = FW_NORMAL; }
         else if (mode == 5 || mode == 6) { face = L"Malgun Gothic"; weight = FW_BOLD; }
+        else if (mode == 2) { weight = FW_BOLD; }   // v90: Dotum Bold at the original 11px height
         g_briefFonts[mode][px] = CreateFontW(
             -px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
             HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
@@ -255,7 +256,7 @@ static void BriefFontChoice(int basePx, int* outMode, int* outPx) {
     if (basePx > 12) mode = 1;
     int px;
     if (mode == 1) { px = basePx < 9 ? 9 : (basePx > 36 ? 36 : basePx); }
-    else { px = basePx + 1; if (px < 10) px = 10; if (px > 36) px = 36; }
+    else { px = basePx; if (px < 10) px = 10; if (px > 12) px = 12; }   // v90: original 11px height, fixed
     *outMode = mode;
     *outPx = px;
 }
@@ -314,22 +315,6 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     SIZE sz = {0, 0};
     int wlen = (int)wcslen(ws);
     GetTextExtentPoint32W(g_memDC, ws, wlen, &sz);
-    // v81 fit: if a single line would run past the screen edge at the bigger size,
-    // step the size down (down to the v79 base) until it fits on screen.
-    if (drawPx <= 12 && !forced) {
-        int fitPx = 0; { int m, p; BriefFontChoice(drawPx, &m, &p); fitPx = p; }
-        int basePx = drawPx < 10 ? 10 : drawPx;
-        int limitW = (pitch <= 320 && curY >= 140) ? (int)pitch - 40 : (int)pitch - 2;   // v89: 280 only for the bottom bar; other 320px text keeps full width
-        int tries = 0;
-        while (curX + sz.cx > limitW && fitPx > basePx && tries < 6) {
-            --fitPx; ++tries;
-            SelectObject(g_memDC, GetBriefingFontPx(drawPx, fitPx));
-            GetTextExtentPoint32W(g_memDC, ws, wlen, &sz);
-        }
-        // v89: no shrinking below the v79 base size (10/9px looked worse than the old font)
-        static int g_fitLogs = 0;
-        if (tries > 0 && g_fitLogs++ < 20) LogMsg("[FIT] x=%d w=%d -> px=%d\n", (int)curX, (int)sz.cx, fitPx);
-    }
     int bmpW = sz.cx + 4;
     int bmpH = sz.cy + 4;
     if (bmpW <= 4 || bmpH <= 4 || bmpW > 640 || bmpH > 80) {
@@ -359,20 +344,11 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
     TextOutW(g_memDC, 0, 0, ws, wlen);
     GdiFlush();
 
-    // v89: consecutive lines sit ~12px apart in the 8-bit screens. Draw the 12px glyphs one
-    // scanline shorter (skip a row in the lower part) so tops and bottoms get a gap.
-    int effPxNow = 0;
-    { int m, p; BriefFontChoice(drawPx, &m, &p); effPxNow = forced ? g_forceBriefPx : p; }
-    bool compress = (drawPx <= 12 && effPxNow >= 12);
-    int outH = compress ? (bmpH - 1) : bmpH;
-    if (outH < 1) outH = 1;
-    for (int y = 0; y < outH; ++y) {
-        int sy = y;
-        if (compress && y >= (outH * 3) / 4) sy = y + 1;
+    for (int y = 0; y < bmpH; ++y) {
         int dy = curY + y;
-        if (dy < 0 || dy >= 480) continue;   // v84: screen height differs per screen (320x200 briefing vs 640-wide menus); keep v82's bound
+        if (dy < 0 || dy >= 480) continue;
         uint8_t* dstRow = screen + dy * pitch;
-        uint32_t* srcRow = pixels + sy * bmpW;
+        uint32_t* srcRow = pixels + y * bmpW;
         for (int x = 0; x < bmpW; ++x) {
             int dx = curX + x;
             if (dx < 0 || dx >= pitch) continue;
@@ -521,17 +497,6 @@ static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
         }
     }
     SelectObject(g_memDC, oldF);
-    // v89: the bottom briefing bar shows at most 3 lines; shrink the size until it fits in 3.
-    if (startY >= 140) {
-        int tryPx = effPx;
-        while (lines.size() > 3 && tryPx > 9) {
-            --tryPx;
-            wrapWith(GetBriefingFontPx(drawPx, tryPx), lines);
-        }
-        if (lines.size() > 3) lines.resize(3);
-        effPx = tryPx;
-    }
-
     int step = drawPx + 1;   // v83: match the original 8-bit line pitch (~12px) so extra wrapped lines stay inside the paragraph
     for (size_t li = 0; li < lines.size(); ++li) {
         *(short*)ADDR_CURSOR_X = startX;
@@ -2581,7 +2546,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v89 (3-line cap bottom bar, width only bottom bar 280, 1-row squeeze for 12px) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v90 (single fixed size: Dotum Bold 11px, no auto-shrink/squeeze) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
