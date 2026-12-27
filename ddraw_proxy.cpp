@@ -8,6 +8,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
 #include <stdint.h>
@@ -196,21 +197,54 @@ static HFONT GetKoreanFont(int pxHeight) {
     return g_fonts[pxHeight];
 }
 
-// v79: Separate crisp pixel-friendly font for 8-bit 320x200 briefing screens.
-// Malgun Gothic Bold at 9px fuses Hangul strokes; Dotum Normal at 11px keeps gaps open.
-static HFONT g_briefFonts[64];
-static HFONT GetBriefingFont(int pxHeight) {
-    if (pxHeight < 9) pxHeight = 9;
-    if (pxHeight > 36) pxHeight = 36;
-    if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
-    if (!g_briefFonts[pxHeight]) {
-        g_briefFonts[pxHeight] = CreateFontW(
-            -pxHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-            HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Dotum"
-        );
+// v80: selectable 8-bit briefing font, chosen with tie95_font.txt next to the game exe.
+//   1 = Dotum Normal 11px (v79 as-is)
+//   2 = Dotum Normal 12px (default: a bit bigger)
+//   3 = Gulim Normal 12px (classic Windows bitmap Korean UI font)
+//   4 = Gulim Normal 13px
+//   5 = Malgun Gothic Bold 12px
+//   6 = Malgun Gothic Bold 13px
+static int g_briefMode = 2;
+static void LoadBriefFontMode() {
+    char buf[64] = {0};
+    FILE* f = NULL;
+    fopen_s(&f, "tie95_font.txt", "r");
+    if (f) {
+        if (fgets(buf, sizeof(buf), f)) {
+            int m = atoi(buf);
+            if (m >= 1 && m <= 6) g_briefMode = m;
+        }
+        fclose(f);
     }
-    return g_briefFonts[pxHeight];
+    LogMsg("[FONTMODE] mode=%d\n", g_briefMode);
+}
+static int BriefingPx(int basePx) {
+    // v80: nudge the 8-bit briefing text up a little; each mode adds its delta to the v79 size.
+    int d = (g_briefMode >= 4) ? 2 : (g_briefMode >= 2) ? 1 : 0;
+    int px = basePx + d;
+    if (px < 10) px = 10;
+    if (px > 36) px = 36;
+    return px;
+}
+static HFONT g_briefFonts[8][40];
+static HFONT GetBriefingFont(int pxHeight) {
+    int mode = g_briefMode;
+    if (mode < 1 || mode > 6) mode = 2;
+    int px = BriefingPx(pxHeight);
+    if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
+    if (!g_briefFonts[mode][px]) {
+        const wchar_t* face = L"Dotum";
+        int weight = FW_NORMAL;
+        if (mode == 3 || mode == 4) { face = L"Gulim"; weight = FW_NORMAL; }
+        else if (mode == 5 || mode == 6) { face = L"Malgun Gothic"; weight = FW_BOLD; }
+        g_briefFonts[mode][px] = CreateFontW(
+            -px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+            HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face
+        );
+        LogMsg("[BRIEFFONT] mode=%d px=%d face=%ls weight=%d\n", mode, px, face, weight);
+    }
+    return g_briefFonts[mode][px];
 }
 
 static bool HasNonAscii(const char* s) {
@@ -409,7 +443,7 @@ static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
     if (!cur.empty()) lines.push_back(cur);
     SelectObject(g_memDC, oldF);
 
-    int step = drawPx + 5;
+    int step = BriefingPx(drawPx) + 4;
     for (size_t li = 0; li < lines.size(); ++li) {
         *(short*)ADDR_CURSOR_X = startX;
         *(short*)ADDR_CURSOR_Y = (short)(startY + (int)li * step);
@@ -2456,7 +2490,8 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v79 (v78 + Dotum Normal 11px briefing + docked/hyperspace patterns) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v80 (selectable 8-bit briefing font/size via tie95_font.txt) ===\n");
+        LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
         LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
