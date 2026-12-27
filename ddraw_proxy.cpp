@@ -417,6 +417,12 @@ static std::string WToUtf8(const std::wstring& w) {
 static std::wstring g_prefKo;
 static std::string g_pendRemain;
 static bool g_pendActive = false;
+// v85: collect the English line-fragments of one sentence, then draw the Korean
+// wrapped to the SAME number of lines and the SAME line pitch the game used.
+static std::wstring g_pendKo;
+static short g_pendX = 0, g_pendY = 0, g_pendYFirst = 0, g_pendYLast = 0;
+static int g_pendFrags = 0, g_pendBasePx = 11;
+static void FlushPendingKo();
 
 static const std::wstring* PrefixKoLookup(const char* s, std::string& restOut) {
     std::string f = NoBrkStr(TrimBothStr(std::string(s ? s : "")));
@@ -452,86 +458,101 @@ static bool TrySwallowFragment(const std::string& norm) {
     std::string g = TrimBothStr(NoBrkStr(norm));
     if (!g.empty() && g_pendRemain.compare(0, g.size(), g) == 0) {
         g_pendRemain = TrimBothStr(g_pendRemain.substr(g.size()));
-        if (g_pendRemain.empty()) g_pendActive = false;
+        short cy = *(short*)ADDR_CURSOR_Y;   // v85: where the game put this original line
+        if (g_pendFrags == 1) g_pendYFirst = g_pendY;
+        g_pendYLast = cy;
+        ++g_pendFrags;
         static int sl = 0;
-        if (sl++ < 40) LogMsg("[FRAG] swallow '%s' (remain=%d)\n", g.c_str(), (int)g_pendRemain.size());
+        if (sl++ < 40) LogMsg("[FRAG] swallow '%s' (remain=%d) y=%d\n", g.c_str(), (int)g_pendRemain.size(), (int)cy);
+        if (g_pendRemain.empty()) FlushPendingKo();
         return true;
     }
+    // mismatch: draw whatever we collected so far, then let the caller handle this fragment
+    FlushPendingKo();
     g_pendActive = false;
     return false;
 }
 
-static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
-    short startX = *(short*)ADDR_CURSOR_X;
-    short startY = *(short*)ADDR_CURSOR_Y;
+static void WrapKoLines(const std::wstring& ws, HFONT hf, int maxW, std::vector<std::wstring>& out) {
+    SelectObject(g_memDC, hf);
+    out.clear();
+    std::wstring cur;
+    size_t i = 0, n = ws.size();
+    while (i < n) {
+        size_t j = ws.find(L' ', i);
+        if (j == std::wstring::npos) j = n;
+        std::wstring word = ws.substr(i, j - i);
+        std::wstring cand = cur.empty() ? word : cur + L" " + word;
+        SIZE sz = {0, 0};
+        GetTextExtentPoint32W(g_memDC, cand.c_str(), (int)cand.size(), &sz);
+        if (sz.cx > maxW && !cur.empty()) { out.push_back(cur); cur = word; }
+        else cur = cand;
+        i = j + 1;
+    }
+    if (!cur.empty()) out.push_back(cur);
+}
+
+static void FlushPendingKo() {
+    if (g_pendKo.empty()) { g_pendActive = false; return; }
+    short pitch = *(short*)ADDR_SCREEN_PITCH;
+    if (pitch <= 0 || pitch > 2048) pitch = 320;
+    int maxW = (int)pitch - 2 - g_pendX;
+    if (maxW < 80) maxW = 80;
+    int basePx = g_pendBasePx;
+    int nFrag = g_pendFrags < 1 ? 1 : g_pendFrags;
+    int m0, chosenPx;
+    BriefFontChoice(basePx, &m0, &chosenPx);
+    if (basePx > 12) chosenPx = basePx;   // big LFD fonts: no resizing as before
+    std::vector<std::wstring> lines;
+    int tryPx[4] = { chosenPx, basePx, 10, 9 };
+    bool ok = false;
+    for (int ci = 0; ci < 4; ++ci) {
+        int px = tryPx[ci];
+        if (px < 9) px = 9;
+        if (px > chosenPx) continue;
+        HFONT hf = GetBriefingFontPx(basePx, px);
+        WrapKoLines(g_pendKo, hf, maxW, lines);
+        if ((int)lines.size() <= nFrag) { chosenPx = px; ok = true; break; }
+        chosenPx = px;
+    }
+    (void)ok;
+    int step = 0;
+    if (nFrag >= 2 && g_pendYLast > g_pendYFirst) step = (int)(g_pendYLast - g_pendYFirst) / (nFrag - 1);
+    if (step < 9) step = chosenPx + 1;
+    for (size_t li = 0; li < lines.size(); ++li) {
+        *(short*)ADDR_CURSOR_X = g_pendX;
+        *(short*)ADDR_CURSOR_Y = (short)(g_pendY + (int)li * step);
+        g_forceBriefPx = chosenPx;
+        RenderWideToFramebuffer(lines[li].c_str());
+        g_forceBriefPx = 0;
+    }
+    *(short*)ADDR_CURSOR_X = g_pendX;
+    *(short*)ADDR_CURSOR_Y = g_pendY;
+    static int nlogs = 0;
+    if (nlogs++ < 40) {
+        LogMsg("[FLUSH] frags=%d lines=%d px=%d step=%d x=%d y=%d yFirst=%d yLast=%d '%s'\n",
+               nFrag, (int)lines.size(), chosenPx, step, (int)g_pendX, (int)g_pendY,
+               (int)g_pendYFirst, (int)g_pendYLast, WToUtf8(g_pendKo).c_str());
+    }
+    g_pendKo.clear(); g_pendRemain.clear(); g_pendFrags = 0; g_pendActive = false;
+}
+
+// v85: stop drawing at the first fragment; remember the sentence and wait for the rest.
+static void StartPendingKo(const std::wstring& ko, const std::string& rest) {
+    if (g_pendActive || !g_pendKo.empty()) FlushPendingKo();
     uint8_t* font = *(uint8_t**)ADDR_CUR_FONT_PTR;
     int rawH = 14;
     if (font) { int h = *(short*)(font + 0x0E); if (h > 0) rawH = h; }
     int fontH = rawH; if (fontH < 8) fontH = 8; if (fontH > 22) fontH = 22;
     int drawPx = (int)(fontH * 0.92 + 0.5); if (drawPx < 10) drawPx = 10;
-    // v83: the 8-bit briefing screen is 320x200, not 640 wide. Wrap to the real screen edge.
-    short pitch = *(short*)ADDR_SCREEN_PITCH;
-    if (pitch <= 0 || pitch > 640) pitch = 320;
-    int maxW = (int)pitch - 2 - startX;
-    if (maxW < 80) maxW = 80;
-    static bool g_geomLogged = false;
-    if (!g_geomLogged) { g_geomLogged = true; LogMsg("[GEOM] pitch=%d maxW=%d startX=%d\n", (int)pitch, maxW, (int)startX); }
-
-    // v81: wrap at the selected size, but never take more lines than the v79 size did.
-    // If the bigger text needs an extra line, fall back to the v79 size for this sentence
-    // so it cannot push down onto the text below.
-    auto wrapWith = [&](HFONT useHf, std::vector<std::wstring>& out) {
-        SelectObject(g_memDC, useHf);
-        out.clear();
-        std::wstring cur;
-        size_t i = 0, n = ws.size();
-        while (i < n) {
-            size_t j = ws.find(L' ', i);
-            if (j == std::wstring::npos) j = n;
-            std::wstring word = ws.substr(i, j - i);
-            std::wstring cand = cur.empty() ? word : cur + L" " + word;
-            SIZE sz = {0, 0};
-            GetTextExtentPoint32W(g_memDC, cand.c_str(), (int)cand.size(), &sz);
-            if (sz.cx > maxW && !cur.empty()) { out.push_back(cur); cur = word; }
-            else cur = cand;
-            i = j + 1;
-        }
-        if (!cur.empty()) out.push_back(cur);
-    };
-    std::vector<std::wstring> lines;
-    HFONT hf = GetBriefingFont(drawPx);
-    HGDIOBJ oldF = SelectObject(g_memDC, hf);
-    wrapWith(hf, lines);
-    int effPx = 0; { int m, p; BriefFontChoice(drawPx, &m, &p); effPx = p; }
-    if (effPx != drawPx) {
-        std::vector<std::wstring> baseLines;
-        wrapWith(GetBriefingFontPx(drawPx, drawPx), baseLines);
-        if (lines.size() > baseLines.size()) {
-            HFONT bhf = GetBriefingFontPx(drawPx, drawPx);
-            SelectObject(g_memDC, bhf);
-            lines = baseLines;
-            effPx = drawPx;
-            static int g_fallbackLogs = 0;
-            if (g_fallbackLogs++ < 20) LogMsg("[FITWRAP] back to base px=%d lines=%d\n", drawPx, (int)lines.size());
-        }
-    }
-    SelectObject(g_memDC, oldF);
-
-    int step = drawPx + 1;   // v83: match the original 8-bit line pitch (~12px) so extra wrapped lines stay inside the paragraph
-    for (size_t li = 0; li < lines.size(); ++li) {
-        *(short*)ADDR_CURSOR_X = startX;
-        *(short*)ADDR_CURSOR_Y = (short)(startY + (int)li * step);
-        g_forceBriefPx = effPx;
-        RenderWideToFramebuffer(lines[li].c_str());
-        g_forceBriefPx = 0;
-    }
-    *(short*)ADDR_CURSOR_X = startX;
-    *(short*)ADDR_CURSOR_Y = startY;
-    static int nlogs = 0;
-    if (nlogs++ < 25) {
-        std::string u = WToUtf8(ws);
-        LogMsg("[FRAGKO-%s] lines=%d x=%d y=%d '%s'\n", tag, (int)lines.size(), (int)startX, (int)startY, u.c_str());
-    }
+    g_pendKo = ko;
+    g_pendX = *(short*)ADDR_CURSOR_X;
+    g_pendY = *(short*)ADDR_CURSOR_Y;
+    g_pendYFirst = g_pendYLast = g_pendY;
+    g_pendFrags = 1;
+    g_pendBasePx = drawPx;
+    if (!rest.empty()) { g_pendRemain = rest; g_pendActive = true; }
+    else { FlushPendingKo(); }
 }
 
 static FILE* g_dsLog = NULL;
@@ -573,8 +594,7 @@ static void __cdecl Hooked_DrawString(const char* s) {
         std::string rest;
         const std::wstring* pko = PrefixKoLookup(s, rest);
         if (pko) {
-            RenderWrappedKo(*pko, "DS");
-            if (!rest.empty()) { g_pendRemain = rest; g_pendActive = true; }
+            StartPendingKo(*pko, rest);
             return;
         }
     }
@@ -787,8 +807,7 @@ static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
         std::string rest;
         const std::wstring* pko = PrefixKoLookup(norm.c_str(), rest);
         if (pko) {
-            RenderWrappedKo(*pko, "FMT");
-            if (!rest.empty()) { g_pendRemain = rest; g_pendActive = true; }
+            StartPendingKo(*pko, rest);
             return;
         }
     }
@@ -2566,7 +2585,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v84 (Dotum 12px + per-screen wrap width, height bound restored) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v85 (deferred fragment wrap: same line count & pitch as original) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
