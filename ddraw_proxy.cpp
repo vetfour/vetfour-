@@ -227,10 +227,10 @@ static int BriefingPx(int basePx) {
     return px;
 }
 static HFONT g_briefFonts[8][40];
-static HFONT GetBriefingFont(int pxHeight) {
-    int mode = g_briefMode;
+static HFONT MakeBriefFont(int mode, int px) {
     if (mode < 1 || mode > 6) mode = 2;
-    int px = BriefingPx(pxHeight);
+    if (px < 9) px = 9;
+    if (px > 36) px = 36;
     if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
     if (!g_briefFonts[mode][px]) {
         const wchar_t* face = L"Dotum";
@@ -246,6 +246,31 @@ static HFONT GetBriefingFont(int pxHeight) {
     }
     return g_briefFonts[mode][px];
 }
+// v81: which mode/px applies to this 8-bit line. Small text (base <= 12px, rawH 12 -> 11px)
+// gets the selected mode; larger LFD text (19/20 -> 17-18px) keeps v79's Dotum size.
+static void BriefFontChoice(int basePx, int* outMode, int* outPx) {
+    int mode = g_briefMode;
+    if (mode < 1 || mode > 6) mode = 2;
+    if (basePx > 12) mode = 1;
+    int px;
+    if (mode == 1) { px = basePx < 9 ? 9 : (basePx > 36 ? 36 : basePx); }
+    else { px = BriefingPx(basePx); }
+    *outMode = mode;
+    *outPx = px;
+}
+static HFONT GetBriefingFont(int pxHeight) {
+    int mode, px;
+    BriefFontChoice(pxHeight, &mode, &px);
+    return MakeBriefFont(mode, px);
+}
+static HFONT GetBriefingFontPx(int basePx, int px) {
+    int mode, unused;
+    BriefFontChoice(basePx, &mode, &unused);
+    return MakeBriefFont(mode, px);
+}
+// v81: when RenderWrappedKo has already chosen a size for its wrapped lines, draw them
+// at exactly that px instead of re-deciding (and re-fitting) per line.
+static int g_forceBriefPx = 0;
 
 static bool HasNonAscii(const char* s) {
     while (*s) {
@@ -281,12 +306,28 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
         LogMsg("[FONT] raw=%d clamped=%d draw=%d\n", rawH, fontH, drawPx);
     }
 
-    HFONT hf = GetBriefingFont(drawPx);
+    bool forced = (g_forceBriefPx > 0 && drawPx <= 12);
+    HFONT hf = forced ? GetBriefingFontPx(drawPx, g_forceBriefPx) : GetBriefingFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
 
     SIZE sz = {0, 0};
     int wlen = (int)wcslen(ws);
     GetTextExtentPoint32W(g_memDC, ws, wlen, &sz);
+    // v81 fit: if a single line would run past the screen edge at the bigger size,
+    // step the size down (down to the v79 base) until it fits on screen.
+    if (drawPx <= 12 && !forced) {
+        int fitPx = 0; { int m, p; BriefFontChoice(drawPx, &m, &p); fitPx = p; }
+        int basePx = drawPx < 10 ? 10 : drawPx;
+        int limitW = (int)pitch - 2;
+        int tries = 0;
+        while (curX + sz.cx > limitW && fitPx > basePx && tries++ < 6) {
+            --fitPx;
+            SelectObject(g_memDC, GetBriefingFontPx(drawPx, fitPx));
+            GetTextExtentPoint32W(g_memDC, ws, wlen, &sz);
+        }
+        static int g_fitLogs = 0;
+        if (tries > 0 && g_fitLogs++ < 20) LogMsg("[FIT] x=%d w=%d -> px=%d\n", (int)curX, (int)sz.cx, fitPx);
+    }
     int bmpW = sz.cx + 4;
     int bmpH = sz.cy + 4;
     if (bmpW <= 4 || bmpH <= 4 || bmpW > 640 || bmpH > 80) {
@@ -424,30 +465,53 @@ static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
     int maxW = 620 - startX;
     if (maxW < 80) maxW = 80;
 
+    // v81: wrap at the selected size, but never take more lines than the v79 size did.
+    // If the bigger text needs an extra line, fall back to the v79 size for this sentence
+    // so it cannot push down onto the text below.
+    auto wrapWith = [&](HFONT useHf, std::vector<std::wstring>& out) {
+        SelectObject(g_memDC, useHf);
+        out.clear();
+        std::wstring cur;
+        size_t i = 0, n = ws.size();
+        while (i < n) {
+            size_t j = ws.find(L' ', i);
+            if (j == std::wstring::npos) j = n;
+            std::wstring word = ws.substr(i, j - i);
+            std::wstring cand = cur.empty() ? word : cur + L" " + word;
+            SIZE sz = {0, 0};
+            GetTextExtentPoint32W(g_memDC, cand.c_str(), (int)cand.size(), &sz);
+            if (sz.cx > maxW && !cur.empty()) { out.push_back(cur); cur = word; }
+            else cur = cand;
+            i = j + 1;
+        }
+        if (!cur.empty()) out.push_back(cur);
+    };
+    std::vector<std::wstring> lines;
     HFONT hf = GetBriefingFont(drawPx);
     HGDIOBJ oldF = SelectObject(g_memDC, hf);
-    std::vector<std::wstring> lines;
-    std::wstring cur;
-    size_t i = 0, n = ws.size();
-    while (i < n) {
-        size_t j = ws.find(L' ', i);
-        if (j == std::wstring::npos) j = n;
-        std::wstring word = ws.substr(i, j - i);
-        std::wstring cand = cur.empty() ? word : cur + L" " + word;
-        SIZE sz = {0, 0};
-        GetTextExtentPoint32W(g_memDC, cand.c_str(), (int)cand.size(), &sz);
-        if (sz.cx > maxW && !cur.empty()) { lines.push_back(cur); cur = word; }
-        else cur = cand;
-        i = j + 1;
+    wrapWith(hf, lines);
+    int effPx = 0; { int m, p; BriefFontChoice(drawPx, &m, &p); effPx = p; }
+    if (effPx != drawPx) {
+        std::vector<std::wstring> baseLines;
+        wrapWith(GetBriefingFontPx(drawPx, drawPx), baseLines);
+        if (lines.size() > baseLines.size()) {
+            HFONT bhf = GetBriefingFontPx(drawPx, drawPx);
+            SelectObject(g_memDC, bhf);
+            lines = baseLines;
+            effPx = drawPx;
+            static int g_fallbackLogs = 0;
+            if (g_fallbackLogs++ < 20) LogMsg("[FITWRAP] back to base px=%d lines=%d\n", drawPx, (int)lines.size());
+        }
     }
-    if (!cur.empty()) lines.push_back(cur);
     SelectObject(g_memDC, oldF);
 
-    int step = BriefingPx(drawPx) + 4;
+    int step = drawPx + 5;   // v81: same vertical pitch as v79 so wrapped blocks never grow taller
     for (size_t li = 0; li < lines.size(); ++li) {
         *(short*)ADDR_CURSOR_X = startX;
         *(short*)ADDR_CURSOR_Y = (short)(startY + (int)li * step);
+        g_forceBriefPx = effPx;
         RenderWideToFramebuffer(lines[li].c_str());
+        g_forceBriefPx = 0;
     }
     *(short*)ADDR_CURSOR_X = startX;
     *(short*)ADDR_CURSOR_Y = startY;
@@ -2490,7 +2554,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v80 (selectable 8-bit briefing font/size via tie95_font.txt) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v81 (fit-to-screen 8-bit briefing font/size via tie95_font.txt) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
