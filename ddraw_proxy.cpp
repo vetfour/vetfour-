@@ -321,7 +321,13 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
         int basePx = drawPx < 10 ? 10 : drawPx;
         int limitW = (int)pitch - 2;
         int tries = 0;
-        while (curX + sz.cx > limitW && fitPx > basePx && tries++ < 6) {
+        while (curX + sz.cx > limitW && fitPx > basePx && tries < 6) {
+            --fitPx; ++tries;
+            SelectObject(g_memDC, GetBriefingFontPx(drawPx, fitPx));
+            GetTextExtentPoint32W(g_memDC, ws, wlen, &sz);
+        }
+        // v83: still too wide at the v79 base size -> keep shrinking (down to 9px) rather than clip
+        while (curX + sz.cx > limitW && fitPx > 9) {
             --fitPx;
             SelectObject(g_memDC, GetBriefingFontPx(drawPx, fitPx));
             GetTextExtentPoint32W(g_memDC, ws, wlen, &sz);
@@ -360,7 +366,7 @@ static void RenderWideToFramebuffer(const wchar_t* ws) {
 
     for (int y = 0; y < bmpH; ++y) {
         int dy = curY + y;
-        if (dy < 0 || dy >= 480) continue;
+        if (dy < 0 || dy >= 200) continue;   // v83: 8-bit screen is 320x200
         uint8_t* dstRow = screen + dy * pitch;
         uint32_t* srcRow = pixels + y * bmpW;
         for (int x = 0; x < bmpW; ++x) {
@@ -463,8 +469,13 @@ static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
     if (font) { int h = *(short*)(font + 0x0E); if (h > 0) rawH = h; }
     int fontH = rawH; if (fontH < 8) fontH = 8; if (fontH > 22) fontH = 22;
     int drawPx = (int)(fontH * 0.92 + 0.5); if (drawPx < 10) drawPx = 10;
-    int maxW = 620 - startX;
+    // v83: the 8-bit briefing screen is 320x200, not 640 wide. Wrap to the real screen edge.
+    short pitch = *(short*)ADDR_SCREEN_PITCH;
+    if (pitch <= 0 || pitch > 640) pitch = 320;
+    int maxW = (int)pitch - 2 - startX;
     if (maxW < 80) maxW = 80;
+    static bool g_geomLogged = false;
+    if (!g_geomLogged) { g_geomLogged = true; LogMsg("[GEOM] pitch=%d maxW=%d startX=%d\n", (int)pitch, maxW, (int)startX); }
 
     // v81: wrap at the selected size, but never take more lines than the v79 size did.
     // If the bigger text needs an extra line, fall back to the v79 size for this sentence
@@ -506,7 +517,7 @@ static void RenderWrappedKo(const std::wstring& ws, const char* tag) {
     }
     SelectObject(g_memDC, oldF);
 
-    int step = drawPx + 5;   // v81: same vertical pitch as v79 so wrapped blocks never grow taller
+    int step = drawPx + 1;   // v83: match the original 8-bit line pitch (~12px) so extra wrapped lines stay inside the paragraph
     for (size_t li = 0; li < lines.size(); ++li) {
         *(short*)ADDR_CURSOR_X = startX;
         *(short*)ADDR_CURSOR_Y = (short)(startY + (int)li * step);
@@ -2555,7 +2566,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v82 (Dotum 12px fixed + fit-to-screen briefing text) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v83 (Dotum 12px + real 320px wrap width) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
