@@ -597,7 +597,7 @@ static void __cdecl Hooked_DrawString(const char* s) {
     }
 
     // 3) Record unmatched strings for dictionary expansion, then original ASCII rendering
-    // LogUnmatched disabled in v15 for zero disk I/O stutter
+    LogUnmatched(s);   // v88: record untranslated 8-bit briefing strings so the dictionary can be completed
     g_origDrawString(s);
 }
 
@@ -804,7 +804,7 @@ static void __cdecl Hooked_DrawFormatted(const char* s, void* a2, void* a3) {
         std::wstring ws = Utf8ToWide(s);
         if (!ws.empty()) { std::wstring d = StripBrackets(ws); RenderWideToFramebuffer(d.c_str()); return; }
     }
-    // LogUnmatched disabled in v15 for zero disk I/O stutter
+    LogUnmatched(s);   // v88: record untranslated 8-bit briefing strings so the dictionary can be completed
     g_origDrawFmt(s, a2, a3);
 }
 
@@ -2574,7 +2574,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v87 (wrap inside the 320px briefing text box, ~280 right edge) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v88 (v87 + log untranslated briefing strings) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
