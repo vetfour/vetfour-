@@ -197,68 +197,85 @@ static HFONT GetKoreanFont(int pxHeight) {
     return g_fonts[pxHeight];
 }
 
-// v80: selectable 8-bit briefing font, chosen with tie95_font.txt next to the game exe.
-//   1 = Dotum Normal 11px (v79 as-is)
-//   2 = Dotum Normal 12px (default: a bit bigger)
-//   3 = Gulim Normal 12px (classic Windows bitmap Korean UI font)
-//   4 = Gulim Normal 13px
-//   5 = Malgun Gothic Bold 12px
-//   6 = Malgun Gothic Bold 13px
-static int g_briefMode = 2;
+// v91: selectable 8-bit briefing font (20 presets), chosen with tie95_font.txt next to the game exe.
+// First line of tie95_font.txt is a number 1..20 (anything after line 1 is ignored as comments).
+struct BriefPreset {
+    const wchar_t* face;
+    int px;
+    int weight;
+    const char* label;
+};
+static const BriefPreset kBriefPresets[20] = {
+    { L"Dotum",         11, FW_NORMAL, "Dotum Normal 11px" },
+    { L"Dotum",         12, FW_NORMAL, "Dotum Normal 12px" },
+    { L"Dotum",         11, FW_BOLD,   "Dotum Bold 11px (v90)" },
+    { L"Dotum",         12, FW_BOLD,   "Dotum Bold 12px" },
+    { L"DotumChe",      11, FW_NORMAL, "DotumChe Normal 11px" },
+    { L"DotumChe",      12, FW_NORMAL, "DotumChe Normal 12px" },
+    { L"DotumChe",      12, FW_BOLD,   "DotumChe Bold 12px" },
+    { L"Gulim",         11, FW_NORMAL, "Gulim Normal 11px" },
+    { L"Gulim",         12, FW_NORMAL, "Gulim Normal 12px" },
+    { L"Gulim",         12, FW_BOLD,   "Gulim Bold 12px" },
+    { L"GulimChe",      11, FW_NORMAL, "GulimChe Normal 11px" },
+    { L"GulimChe",      12, FW_NORMAL, "GulimChe Normal 12px" },
+    { L"Malgun Gothic", 11, FW_NORMAL, "Malgun Gothic Normal 11px" },
+    { L"Malgun Gothic", 12, FW_NORMAL, "Malgun Gothic Normal 12px" },
+    { L"Malgun Gothic", 12, FW_BOLD,   "Malgun Gothic Bold 12px" },
+    { L"Malgun Gothic", 13, FW_BOLD,   "Malgun Gothic Bold 13px" },
+    { L"Batang",        12, FW_NORMAL, "Batang Normal 12px" },
+    { L"BatangChe",     12, FW_NORMAL, "BatangChe Normal 12px" },
+    { L"Gungsuh",       12, FW_NORMAL, "Gungsuh Normal 12px" },
+    { L"Malgun Gothic", 13, FW_NORMAL, "Malgun Gothic Normal 13px" },
+};
+static const int kBriefPresetCount = 20;
+static int g_briefMode = 1;
 static void LoadBriefFontMode() {
-    char buf[64] = {0};
+    char buf[128] = {0};
     FILE* f = NULL;
     fopen_s(&f, "tie95_font.txt", "r");
     if (f) {
         if (fgets(buf, sizeof(buf), f)) {
             int m = atoi(buf);
-            if (m >= 1 && m <= 6) g_briefMode = m;
+            if (m >= 1 && m <= kBriefPresetCount) g_briefMode = m;
         }
         fclose(f);
     }
-    LogMsg("[FONTMODE] mode=%d\n", g_briefMode);
+    LogMsg("[FONTMODE] mode=%d (%s)\n", g_briefMode, kBriefPresets[g_briefMode - 1].label);
 }
 static int BriefingPx(int basePx) {
-    // v80: nudge the 8-bit briefing text up a little; each mode adds its delta to the v79 size.
-    int d = (g_briefMode >= 4) ? 2 : (g_briefMode >= 2) ? 1 : 0;
-    int px = basePx + d;
+    if (basePx <= 12) return kBriefPresets[g_briefMode - 1].px;
+    int px = basePx;
     if (px < 10) px = 10;
     if (px > 36) px = 36;
     return px;
 }
-static HFONT g_briefFonts[8][40];
+static HFONT g_briefFonts[24][40];
 static HFONT MakeBriefFont(int mode, int px) {
-    if (mode < 1 || mode > 6) mode = 2;
+    if (mode < 1 || mode > kBriefPresetCount) mode = 1;
     if (px < 9) px = 9;
     if (px > 36) px = 36;
     if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
     if (!g_briefFonts[mode][px]) {
-        const wchar_t* face = L"Dotum";
-        int weight = FW_NORMAL;
-        if (mode == 3 || mode == 4) { face = L"Gulim"; weight = FW_NORMAL; }
-        else if (mode == 5 || mode == 6) { face = L"Malgun Gothic"; weight = FW_BOLD; }
-        else if (mode == 2) { weight = FW_BOLD; }   // v90: Dotum Bold at the original 11px height
+        const BriefPreset& p = kBriefPresets[mode - 1];
         g_briefFonts[mode][px] = CreateFontW(
-            -px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+            -px, 0, 0, 0, p.weight, FALSE, FALSE, FALSE,
             HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face
+            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, p.face
         );
-        LogMsg("[BRIEFFONT] mode=%d px=%d face=%ls weight=%d\n", mode, px, face, weight);
+        LogMsg("[BRIEFFONT] mode=%d px=%d face=%ls weight=%d\n", mode, px, p.face, p.weight);
     }
     return g_briefFonts[mode][px];
 }
-// v81: which mode/px applies to this 8-bit line. Small text (base <= 12px, rawH 12 -> 11px)
-// gets the selected mode; larger LFD text (19/20 -> 17-18px) keeps v79's Dotum size.
+// v91: small 8-bit briefing text (base <= 12px) uses the tie95_font.txt preset (1..20).
+// Larger LFD text (> 12px) keeps Dotum Normal at its original size.
 static void BriefFontChoice(int basePx, int* outMode, int* outPx) {
-    // v82: mode 2 (Dotum 12px, +1px over v79) was the one that read best in testing,
-    // so it is fixed. Larger LFD text stays on v79's Dotum size (mode 1).
-    int mode = 2;
-    if (basePx > 12) mode = 1;
-    int px;
-    if (mode == 1) { px = basePx < 9 ? 9 : (basePx > 36 ? 36 : basePx); }
-    else { px = basePx; if (px < 10) px = 10; if (px > 12) px = 12; }   // v90: original 11px height, fixed
-    *outMode = mode;
-    *outPx = px;
+    if (basePx > 12) {
+        *outMode = 1;
+        *outPx = basePx < 9 ? 9 : (basePx > 36 ? 36 : basePx);
+        return;
+    }
+    *outMode = g_briefMode;
+    *outPx = kBriefPresets[g_briefMode - 1].px;
 }
 static HFONT GetBriefingFont(int pxHeight) {
     int mode, px;
@@ -651,7 +668,7 @@ static void InstallFlightMeasureHook() {
         LogMsg("[ERR] Unexpected prologue at FlightMeasureStr (0x%08X)\n", ADDR_FLIGHT_MEASURE);
         return;
     }
-    // v90b General: extra diagnostic log tie95_flight_strings.txt disabled.
+    fopen_s(&g_flightLog, "tie95_flight_strings.txt", "a");
     fopen_s(&g_unmatchedLog, "tie95_unmatched_drawstring.txt", "w");
 
     DWORD oldProt = 0;
@@ -804,7 +821,7 @@ static void InstallFmtHook() {
     VirtualProtect(target, 7, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), target, 7);
 
-    // v90b General: extra diagnostic log tie95_fmt_strings.txt disabled.
+    fopen_s(&g_fmtLog, "tie95_fmt_strings.txt", "w");
     LogMsg("[OK] Installed formatted briefing text hook on 0x%08X!\n", ADDR_DRAW_FMT);
 }
 
@@ -1079,7 +1096,7 @@ static void __cdecl Hooked_FlightDrawText(const char* s) {
         LogMsg("[FLIGHT2] 4eb744=0x%08X 4f2ac4=0x%08X 4f2ad0=0x%08X 58a280=0x%08X 6b0de0=0x%08X 6b0dd2=0x%04X 4eb740=0x%08X\n",
                *(uint32_t*)0x004EB744u, *(uint32_t*)0x004F2AC4u, *(uint32_t*)0x004F2AD0u,
                *(uint32_t*)0x0058A280u, *(uint32_t*)0x006B0DE0u, *(uint16_t*)0x006B0DD2u, *(uint32_t*)0x004EB740u);
-        // v90b General: diagnostic .bin dump (DumpFlightCodeV24) disabled.
+        DumpFlightCodeV24();
     }
 
     if (g_hudLog && g_seenHud.size() < 2000) {
@@ -1131,7 +1148,7 @@ static void InstallFlightDrawTextHook() {
     VirtualProtect(target, 5, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), target, 5);
 
-    // v90b General: extra diagnostic log tie95_hud_strings.txt disabled.
+    fopen_s(&g_hudLog, "tie95_hud_strings.txt", "w");
     LogMsg("[OK] Installed flight HUD Hooked_FlightDrawText on 0x%08X!\n", ADDR_FLIGHT_DRAWTEXT);
 }
 
@@ -1220,7 +1237,7 @@ static void InstallOneDrawCharHook(uint32_t addr, uint8_t* tramp, FlightDrawChar
 static void InstallFlightDrawCharHook() {
     InstallOneDrawCharHook(ADDR_FLIGHT_DRAWCHAR, g_trampFlightDrawChar, &g_origFlightDrawChar, (void*)Hooked_FlightDrawChar);
     InstallOneDrawCharHook(0x00479430u, g_trampFlightDrawChar2, &g_origFlightDrawChar2, (void*)Hooked_FlightDrawChar2);
-    // v90b General: extra diagnostic log tie95_drawchar_ra.txt disabled.
+    fopen_s(&g_drawCharLog, "tie95_drawchar_ra.txt", "w");
 }
 
 
@@ -2508,18 +2525,22 @@ static DWORD WINAPI InitThread(LPVOID) {
     for (int i = 0; i < 100; ++i) {
         if (memcmp(target, kExpected, 7) == 0) {
             LoadDictionary();
+            fopen_s(&g_dsLog, "tie95_drawstring_log.txt", "w");
             InstallHook();
             InstallFmtHook();
             InstallFlightDrawTextHook();
             InstallFlightMeasureHook();
             InstallFlightDrawCharHook();
+            ScanTextRefsV31();
+            CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
             InstallMsgLogHook();
+            DumpMsgRendererV35();
             InstallMsgCharHook();
             InstallSetCursorHook();
-            // v90b General: diagnostic dumps removed (ScanTextRefsV31, DumpMsgRendererV35,
-            // ScanJoystickMsgRefs, DumpJoyCodeV55, DumpJoyCallersV56, DrawCharWatchThread,
-            // tie95_drawstring_log.txt) so no extra .bin/.txt files are written to the game folder.
-            // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
+            ScanJoystickMsgRefs();
+            DumpJoyCodeV55();
+            DumpJoyCallersV56();
+                        // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
         Sleep(100);
@@ -2542,13 +2563,15 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v90b (General / No Joystick Bridge) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v91 (selectable 8-bit briefing font 1..20 via tie95_font.txt) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        // v90b General: DirectInput bridge (DiHookThread), WinMM joystick bridge (WinmmHookThread)
-        // and MessageBox diagnostic hook (MsgBoxHookThread) are not started.
+        LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, MsgBoxHookThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
         if (g_log) { fclose(g_log); g_log = NULL; }
