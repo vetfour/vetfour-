@@ -651,7 +651,7 @@ static void InstallFlightMeasureHook() {
         LogMsg("[ERR] Unexpected prologue at FlightMeasureStr (0x%08X)\n", ADDR_FLIGHT_MEASURE);
         return;
     }
-    fopen_s(&g_flightLog, "tie95_flight_strings.txt", "a");
+    // v90b General: extra diagnostic log tie95_flight_strings.txt disabled.
     fopen_s(&g_unmatchedLog, "tie95_unmatched_drawstring.txt", "w");
 
     DWORD oldProt = 0;
@@ -804,7 +804,7 @@ static void InstallFmtHook() {
     VirtualProtect(target, 7, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), target, 7);
 
-    fopen_s(&g_fmtLog, "tie95_fmt_strings.txt", "w");
+    // v90b General: extra diagnostic log tie95_fmt_strings.txt disabled.
     LogMsg("[OK] Installed formatted briefing text hook on 0x%08X!\n", ADDR_DRAW_FMT);
 }
 
@@ -1079,7 +1079,7 @@ static void __cdecl Hooked_FlightDrawText(const char* s) {
         LogMsg("[FLIGHT2] 4eb744=0x%08X 4f2ac4=0x%08X 4f2ad0=0x%08X 58a280=0x%08X 6b0de0=0x%08X 6b0dd2=0x%04X 4eb740=0x%08X\n",
                *(uint32_t*)0x004EB744u, *(uint32_t*)0x004F2AC4u, *(uint32_t*)0x004F2AD0u,
                *(uint32_t*)0x0058A280u, *(uint32_t*)0x006B0DE0u, *(uint16_t*)0x006B0DD2u, *(uint32_t*)0x004EB740u);
-        DumpFlightCodeV24();
+        // v90b General: diagnostic .bin dump (DumpFlightCodeV24) disabled.
     }
 
     if (g_hudLog && g_seenHud.size() < 2000) {
@@ -1131,7 +1131,7 @@ static void InstallFlightDrawTextHook() {
     VirtualProtect(target, 5, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), target, 5);
 
-    fopen_s(&g_hudLog, "tie95_hud_strings.txt", "w");
+    // v90b General: extra diagnostic log tie95_hud_strings.txt disabled.
     LogMsg("[OK] Installed flight HUD Hooked_FlightDrawText on 0x%08X!\n", ADDR_FLIGHT_DRAWTEXT);
 }
 
@@ -1220,7 +1220,7 @@ static void InstallOneDrawCharHook(uint32_t addr, uint8_t* tramp, FlightDrawChar
 static void InstallFlightDrawCharHook() {
     InstallOneDrawCharHook(ADDR_FLIGHT_DRAWCHAR, g_trampFlightDrawChar, &g_origFlightDrawChar, (void*)Hooked_FlightDrawChar);
     InstallOneDrawCharHook(0x00479430u, g_trampFlightDrawChar2, &g_origFlightDrawChar2, (void*)Hooked_FlightDrawChar2);
-    fopen_s(&g_drawCharLog, "tie95_drawchar_ra.txt", "w");
+    // v90b General: extra diagnostic log tie95_drawchar_ra.txt disabled.
 }
 
 
@@ -2508,22 +2508,18 @@ static DWORD WINAPI InitThread(LPVOID) {
     for (int i = 0; i < 100; ++i) {
         if (memcmp(target, kExpected, 7) == 0) {
             LoadDictionary();
-            fopen_s(&g_dsLog, "tie95_drawstring_log.txt", "w");
             InstallHook();
             InstallFmtHook();
             InstallFlightDrawTextHook();
             InstallFlightMeasureHook();
             InstallFlightDrawCharHook();
-            ScanTextRefsV31();
-            CreateThread(NULL, 0, DrawCharWatchThread, NULL, 0, NULL);
             InstallMsgLogHook();
-            DumpMsgRendererV35();
             InstallMsgCharHook();
             InstallSetCursorHook();
-            ScanJoystickMsgRefs();
-            DumpJoyCodeV55();
-            DumpJoyCallersV56();
-                        // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
+            // v90b General: diagnostic dumps removed (ScanTextRefsV31, DumpMsgRendererV35,
+            // ScanJoystickMsgRefs, DumpJoyCodeV55, DumpJoyCallersV56, DrawCharWatchThread,
+            // tie95_drawstring_log.txt) so no extra .bin/.txt files are written to the game folder.
+            // FlightMeasureStr hook stays disabled so xwa_ddraw_d3d11 stays 100% stable.
             return 0;
         }
         Sleep(100);
@@ -2546,15 +2542,13 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "tie95_korean_log.txt", "w");
-        LogMsg("=== TIE95 Korean TTF Hook v90 (single fixed size: Dotum Bold 11px, no auto-shrink/squeeze) ===\n");
+        LogMsg("=== TIE95 Korean TTF Hook v90b (General / No Joystick Bridge) ===\n");
         LoadBriefFontMode();
         InitializeCriticalSection(&g_dsCS);
         g_dsCSInit = true;
-        LogMsg("=== TIE95 Korean TTF Hook v68 (dsound.dll proxy + log message background flag/colors for diagnostics) ===\n");
+        // v90b General: DirectInput bridge (DiHookThread), WinMM joystick bridge (WinmmHookThread)
+        // and MessageBox diagnostic hook (MsgBoxHookThread) are not started.
         CreateThread(NULL, 0, InitThread, NULL, 0, NULL);
-        CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
-        CreateThread(NULL, 0, WinmmHookThread, NULL, 0, NULL);
-        CreateThread(NULL, 0, MsgBoxHookThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_flightLog) { fclose(g_flightLog); g_flightLog = NULL; }
         if (g_log) { fclose(g_log); g_log = NULL; }
