@@ -119,166 +119,21 @@ static bool IsRazerVirtualName(const char* a, const char* b) {
 }
 
 // ---------------------------------------------------------------------------
-// DirectInput
+// DirectInput (v4: never touch the game's DirectInput object — load our own)
 // ---------------------------------------------------------------------------
 typedef HRESULT (WINAPI *DirectInputCreateAFn)(HINSTANCE, DWORD, void**, void*);
 static DirectInputCreateAFn g_orig_DirectInputCreateA = NULL;
-static void* g_diVtable[8] = {0};
-static void* g_orig_DiEnum = NULL;
-static void* g_orig_DiCreateDevice = NULL;
-static bool g_diVtHookDone = false;
 
-struct DiEnumCtx { void* cb; void* ref; };
-
-// Only joystick/gamepad-type devices may be filtered. Keyboards and mice must never be skipped
-// (v2 fix: the Razer Huntsman keyboard was being dropped by the name filter -> ESC dead).
-static bool IsGameControllerType(DWORD t) {
-    DWORD k = t & 0xFF;
-    if (k >= 4 && k <= 7) return true;          // DirectInput 7: joystick, gamepad, driving, flight
-    if (k >= 0x14 && k <= 0x19) return true;    // DirectInput 8: joystick .. flight
-    return false;
-}
-
-static BOOL CALLBACK DiEnumFilterCb(LPCDIDEVICEINSTANCEA inst, LPVOID ref) {
-    if (!inst) return DIENUM_CONTINUE;
-    DiEnumCtx* ctx = (DiEnumCtx*)ref;
-    bool skip = IsGameControllerType(inst->dwDevType) &&
-                IsRazerVirtualName(inst->tszInstanceName, inst->tszProductName);
-    LogMsg("[DI-ENUM] type=0x%08X name='%s' product='%s'%s\n",
-           inst->dwDevType, inst->tszInstanceName, inst->tszProductName, skip ? "  -> SKIP" : "");
-    if (skip) return DIENUM_CONTINUE;
-    if (ctx && ctx->cb) return ((LPDIENUMDEVICESCALLBACKA)ctx->cb)(inst, ctx->ref);
-    return DIENUM_CONTINUE;
-}
-
-static const GUID g_guidSysKeyboard = { 0x6F1D2B61, 0xD5A0, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
-static void HookKeyboardDevice(void* dev);
-
-static HRESULT STDMETHODCALLTYPE Hooked_DiCreateDevice(void* self, const GUID* rguid, void** out, void* outer) {
-    if (rguid) {
-        LogMsg("[DI] CreateDevice guid={%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\n",
-               (unsigned)rguid->Data1, rguid->Data2, rguid->Data3,
-               rguid->Data4[0], rguid->Data4[1], rguid->Data4[2], rguid->Data4[3],
-               rguid->Data4[4], rguid->Data4[5], rguid->Data4[6], rguid->Data4[7]);
-    } else {
-        LogMsg("[DI] CreateDevice guid=NULL\n");
-    }
-    if (!g_orig_DiCreateDevice) return E_FAIL;
-    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, const GUID*, void**, void*))g_orig_DiCreateDevice)(self, rguid, out, outer);
-    LogMsg("[DI] CreateDevice hr=0x%08X dev=%p\n", (unsigned)hr, out ? *out : NULL);
-    if (SUCCEEDED(hr) && out && *out && rguid && memcmp(rguid, &g_guidSysKeyboard, sizeof(GUID)) == 0) {
-        HookKeyboardDevice(*out);
-    }
-    return hr;
-}
-
-static HRESULT STDMETHODCALLTYPE Hooked_DiEnumDevices(void* self, DWORD devType, LPDIENUMDEVICESCALLBACKA cb, LPVOID ref, DWORD flags) {
-    DiEnumCtx ctx = { (void*)cb, ref };
-    LogMsg("[DI] EnumDevices type=0x%08X flags=0x%08X\n", devType, flags);
-    if (!g_orig_DiEnum) return E_FAIL;
-    return ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPDIENUMDEVICESCALLBACKA, LPVOID, DWORD))g_orig_DiEnum)(self, devType, DiEnumFilterCb, &ctx, flags);
-}
-
-static void HookDirectInputObject(void* obj) {
-    if (!obj || g_diVtHookDone) return;
-    void** vt = *(void***)obj;
-    if (!vt) return;
-    memcpy(g_diVtable, vt, sizeof(g_diVtable));
-    g_orig_DiEnum = g_diVtable[4];          // IDirectInput::EnumDevices
-    g_orig_DiCreateDevice = g_diVtable[3];  // IDirectInput::CreateDevice
-    g_diVtable[4] = (void*)Hooked_DiEnumDevices;
-    g_diVtable[3] = (void*)Hooked_DiCreateDevice;
-    DWORD oldProt = 0;
-    if (VirtualProtect(obj, sizeof(void*), PAGE_READWRITE, &oldProt)) {
-        *(void***)obj = g_diVtable;
-        VirtualProtect(obj, sizeof(void*), oldProt, &oldProt);
-        g_diVtHookDone = true;
-        LogMsg("[DI] IDirectInput vtable hooked (orig EnumDevices=%p)\n", g_orig_DiEnum);
-    }
-}
-
-// ---- v3: log the keyboard device calls (the game creates GUID_SysKeyboard via CreateDevice) ----
-static void* g_kbdVt[20] = {0};
-static void* g_kbdOrig[20] = {0};
-static bool g_kbdHookDone = false;
-static int g_kbdStateCalls = 0;
-
-static HRESULT STDMETHODCALLTYPE Hk_Acquire(void* self) {
-    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*))g_kbdOrig[7])(self);
-    LogMsg("[KBD] Acquire hr=0x%08X\n", (unsigned)hr);
-    return hr;
-}
-static HRESULT STDMETHODCALLTYPE Hk_Unacquire(void* self) {
-    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*))g_kbdOrig[8])(self);
-    LogMsg("[KBD] Unacquire hr=0x%08X\n", (unsigned)hr);
-    return hr;
-}
-static HRESULT STDMETHODCALLTYPE Hk_SetDataFormat(void* self, const void* df) {
-    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, const void*))g_kbdOrig[11])(self, df);
-    LogMsg("[KBD] SetDataFormat hr=0x%08X\n", (unsigned)hr);
-    return hr;
-}
-static HRESULT STDMETHODCALLTYPE Hk_SetCooperativeLevel(void* self, HWND hwnd, DWORD flags) {
-    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, HWND, DWORD))g_kbdOrig[13])(self, hwnd, flags);
-    LogMsg("[KBD] SetCooperativeLevel hwnd=%p flags=0x%08X hr=0x%08X\n", hwnd, (unsigned)flags, (unsigned)hr);
-    return hr;
-}
-static HRESULT STDMETHODCALLTYPE Hk_GetDeviceState(void* self, DWORD cb, LPVOID data) {
-    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPVOID))g_kbdOrig[9])(self, cb, data);
-    ++g_kbdStateCalls;
-    if (g_kbdStateCalls <= 5 || (g_kbdStateCalls % 2000) == 0) {
-        unsigned char esc = (data && cb > 1) ? ((unsigned char*)data)[1] : 0;
-        LogMsg("[KBD] GetDeviceState #%d hr=0x%08X escByte=0x%02X\n", g_kbdStateCalls, (unsigned)hr, esc);
-    }
-    return hr;
-}
-
-static void HookKeyboardDevice(void* dev) {
-    if (!dev || g_kbdHookDone) return;
-    void** vt = *(void***)dev;
-    if (!vt) return;
-    memcpy(g_kbdVt, vt, sizeof(g_kbdVt));
-    memcpy(g_kbdOrig, vt, sizeof(g_kbdOrig));
-    g_kbdVt[7] = (void*)Hk_Acquire;
-    g_kbdVt[8] = (void*)Hk_Unacquire;
-    g_kbdVt[9] = (void*)Hk_GetDeviceState;
-    g_kbdVt[11] = (void*)Hk_SetDataFormat;
-    g_kbdVt[13] = (void*)Hk_SetCooperativeLevel;
-    DWORD oldProt = 0;
-    if (VirtualProtect(dev, sizeof(void*), PAGE_READWRITE, &oldProt)) {
-        *(void***)dev = g_kbdVt;
-        VirtualProtect(dev, sizeof(void*), oldProt, &oldProt);
-        g_kbdHookDone = true;
-        LogMsg("[KBD] keyboard device vtable hooked (dev=%p)\n", dev);
-    }
-}
-
-static HRESULT WINAPI Hooked_DirectInputCreateA(HINSTANCE hinst, DWORD ver, void** ppDI, void* outer) {
-    if (!g_orig_DirectInputCreateA) return E_FAIL;
-    HRESULT hr = g_orig_DirectInputCreateA(hinst, ver, ppDI, outer);
-    LogMsg("[DI] DirectInputCreateA ver=0x%08X hr=0x%08X ptr=%p\n", ver, (unsigned)hr, ppDI ? *ppDI : NULL);
-    if (SUCCEEDED(hr) && ppDI && *ppDI) HookDirectInputObject(*ppDI);
-    return hr;
-}
-
-static DWORD WINAPI DiHookThread(LPVOID) {
-    for (int i = 0; i < 60000; ++i) {
-        HMODULE h = GetModuleHandleA("dinput.dll");
-        if (h) {
-            void* fn = (void*)GetProcAddress(h, "DirectInputCreateA");
-            if (fn) {
-                int n = PatchPointerInModule(GetModuleHandleA(NULL), fn, (void*)Hooked_DirectInputCreateA, "DI-IAT");
-                if (n > 0) {
-                    g_orig_DirectInputCreateA = (DirectInputCreateAFn)fn;
-                    LogMsg("[DI] IAT hook installed (%d slot)\n", n);
-                    return 0;
-                }
-            }
-        }
-        Sleep(2);
-    }
-    LogMsg("[DI] timeout: DirectInputCreateA slot not found\n");
-    return 0;
+static bool EnsureDInput() {
+    if (g_orig_DirectInputCreateA) return true;
+    HMODULE h = GetModuleHandleA("dinput.dll");
+    if (!h) h = LoadLibraryA("dinput.dll");
+    if (!h) return false;
+    void* fn = (void*)GetProcAddress(h, "DirectInputCreateA");
+    if (!fn) return false;
+    g_orig_DirectInputCreateA = (DirectInputCreateAFn)fn;
+    LogMsg("[DI] own DirectInputCreateA loaded from dinput.dll (%p)\n", fn);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -356,7 +211,7 @@ static void BuildSwDataFormat() {
 static bool InitSideWinderBridge() {
     if (g_swBridge) return g_swBridge == 1;
     g_swBridge = -1;
-    if (!g_orig_DirectInputCreateA) { LogMsg("[SWDI] DirectInputCreateA not available yet\n"); return false; }
+    if (!EnsureDInput() || !g_orig_DirectInputCreateA) { LogMsg("[SWDI] DirectInputCreateA not available yet\n"); return false; }
     BuildSwDataFormat();
     void* pdi = NULL;
     HRESULT hr = g_orig_DirectInputCreateA(GetModuleHandleA(NULL), 0x0700, &pdi, NULL);
@@ -471,6 +326,8 @@ static MMRESULT WINAPI Hooked_JoyGetDevCapsA(UINT id, LPJOYCAPSA caps, UINT cb) 
 }
 
 static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
+    static unsigned long nPosCalls = 0;
+    if ((++nPosCalls % 5000) == 0) LogMsg("[JOY] joyGetPosEx calls=%lu\n", nPosCalls);
     BuildJoyMap();
     if (g_joyRealCount == 0 && g_swBridge == 1) {
         if (id != 0 || !info) return JOYERR_PARMS;
@@ -593,12 +450,11 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing joystick probe bridge v3 (keyboard device logging) ===\n");
+        LogMsg("=== X-Wing joystick probe bridge v4 (no game DirectInput hook) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
         LoadSystemDSound();
-        CreateThread(NULL, 0, DiHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, JoyHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, MsgBoxHookThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
