@@ -163,6 +163,9 @@ static HRESULT STDMETHODCALLTYPE Hooked_DiCreateDevice(void* self, const GUID* r
     if (!g_orig_DiCreateDevice) return E_FAIL;
     HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, const GUID*, void**, void*))g_orig_DiCreateDevice)(self, rguid, out, outer);
     LogMsg("[DI] CreateDevice hr=0x%08X dev=%p\n", (unsigned)hr, out ? *out : NULL);
+    if (SUCCEEDED(hr) && out && *out && rguid && memcmp(rguid, &g_guidSysKeyboard, sizeof(GUID)) == 0) {
+        HookKeyboardDevice(*out);
+    }
     return hr;
 }
 
@@ -188,6 +191,63 @@ static void HookDirectInputObject(void* obj) {
         VirtualProtect(obj, sizeof(void*), oldProt, &oldProt);
         g_diVtHookDone = true;
         LogMsg("[DI] IDirectInput vtable hooked (orig EnumDevices=%p)\n", g_orig_DiEnum);
+    }
+}
+
+// ---- v3: log the keyboard device calls (the game creates GUID_SysKeyboard via CreateDevice) ----
+static const GUID g_guidSysKeyboard = { 0x6F1D2B61, 0xD5A0, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static void* g_kbdVt[20] = {0};
+static void* g_kbdOrig[20] = {0};
+static bool g_kbdHookDone = false;
+static int g_kbdStateCalls = 0;
+
+static HRESULT STDMETHODCALLTYPE Hk_Acquire(void* self) {
+    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*))g_kbdOrig[7])(self);
+    LogMsg("[KBD] Acquire hr=0x%08X\n", (unsigned)hr);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE Hk_Unacquire(void* self) {
+    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*))g_kbdOrig[8])(self);
+    LogMsg("[KBD] Unacquire hr=0x%08X\n", (unsigned)hr);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE Hk_SetDataFormat(void* self, const void* df) {
+    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, const void*))g_kbdOrig[11])(self, df);
+    LogMsg("[KBD] SetDataFormat hr=0x%08X\n", (unsigned)hr);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE Hk_SetCooperativeLevel(void* self, HWND hwnd, DWORD flags) {
+    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, HWND, DWORD))g_kbdOrig[13])(self, hwnd, flags);
+    LogMsg("[KBD] SetCooperativeLevel hwnd=%p flags=0x%08X hr=0x%08X\n", hwnd, (unsigned)flags, (unsigned)hr);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE Hk_GetDeviceState(void* self, DWORD cb, LPVOID data) {
+    HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPVOID))g_kbdOrig[9])(self, cb, data);
+    ++g_kbdStateCalls;
+    if (g_kbdStateCalls <= 5 || (g_kbdStateCalls % 2000) == 0) {
+        unsigned char esc = (data && cb > 1) ? ((unsigned char*)data)[1] : 0;
+        LogMsg("[KBD] GetDeviceState #%d hr=0x%08X escByte=0x%02X\n", g_kbdStateCalls, (unsigned)hr, esc);
+    }
+    return hr;
+}
+
+static void HookKeyboardDevice(void* dev) {
+    if (!dev || g_kbdHookDone) return;
+    void** vt = *(void***)dev;
+    if (!vt) return;
+    memcpy(g_kbdVt, vt, sizeof(g_kbdVt));
+    memcpy(g_kbdOrig, vt, sizeof(g_kbdOrig));
+    g_kbdVt[7] = (void*)Hk_Acquire;
+    g_kbdVt[8] = (void*)Hk_Unacquire;
+    g_kbdVt[9] = (void*)Hk_GetDeviceState;
+    g_kbdVt[11] = (void*)Hk_SetDataFormat;
+    g_kbdVt[13] = (void*)Hk_SetCooperativeLevel;
+    DWORD oldProt = 0;
+    if (VirtualProtect(dev, sizeof(void*), PAGE_READWRITE, &oldProt)) {
+        *(void***)dev = g_kbdVt;
+        VirtualProtect(dev, sizeof(void*), oldProt, &oldProt);
+        g_kbdHookDone = true;
+        LogMsg("[KBD] keyboard device vtable hooked (dev=%p)\n", dev);
     }
 }
 
@@ -342,7 +402,6 @@ static void BuildJoyMap() {
             LogMsg("[JOY] id=%u caps err=%u\n", i, (unsigned)r);
         }
     }
-    if (g_joyRealCount == 0) g_joyMapInit = false;
 }
 
 static UINT WINAPI Hooked_JoyGetNumDevs(void) {
@@ -485,17 +544,6 @@ static DWORD WINAPI JoyHookThread(LPVOID) {
         LogMsg("[JOY] hook incomplete: num=%d caps=%d pos=%d\n", (int)iatDone[0], (int)iatDone[1], (int)iatDone[2]);
         return 0;
     }
-    // keep watching for a while for late .data copies of the same pointers
-    for (int i = 0; i < 60; ++i) {
-        Sleep(100);
-        HMODULE h = GetModuleHandleA("music.dll");
-        if (h) {
-            for (int k = 0; k < 3; ++k) {
-                void* fn = (void*)GetProcAddress(h, names[k]);
-                if (fn) PatchPointerInModule(GetModuleHandleA(NULL), fn, hooked[k], "JOY-LATE");
-            }
-        }
-    }
     return 0;
 }
 
@@ -543,7 +591,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing joystick probe bridge v2 (dsound.dll proxy) ===\n");
+        LogMsg("=== X-Wing joystick probe bridge v3 (keyboard device logging) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
