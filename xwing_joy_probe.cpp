@@ -151,6 +151,9 @@ static BOOL CALLBACK DiEnumFilterCb(LPCDIDEVICEINSTANCEA inst, LPVOID ref) {
     return DIENUM_CONTINUE;
 }
 
+static const GUID g_guidSysKeyboard = { 0x6F1D2B61, 0xD5A0, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static void HookKeyboardDevice(void* dev);
+
 static HRESULT STDMETHODCALLTYPE Hooked_DiCreateDevice(void* self, const GUID* rguid, void** out, void* outer) {
     if (rguid) {
         LogMsg("[DI] CreateDevice guid={%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\n",
@@ -195,7 +198,6 @@ static void HookDirectInputObject(void* obj) {
 }
 
 // ---- v3: log the keyboard device calls (the game creates GUID_SysKeyboard via CreateDevice) ----
-static const GUID g_guidSysKeyboard = { 0x6F1D2B61, 0xD5A0, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
 static void* g_kbdVt[20] = {0};
 static void* g_kbdOrig[20] = {0};
 static bool g_kbdHookDone = false;
