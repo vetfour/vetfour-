@@ -286,8 +286,12 @@ static UINT WINAPI Hooked_JoyGetNumDevs(void) {
             LogMsg("\n");
         }
     }
-    if (nlogs++ < 8) LogMsg("[JOY] v5 filter-only: real=%u -> returning %d\n", real, g_joyRealCount);
-    return (UINT)g_joyRealCount;
+    if (InitSideWinderBridge()) {
+        if (nlogs++ < 8) LogMsg("[JOY] joyGetNumDevs -> bridge device 0 (real=%u)\n", real);
+        return 1;
+    }
+    if (nlogs++ < 8) LogMsg("[JOY] joyGetNumDevs real=%u filtered=0 (no bridge)\n", real);
+    return real;
 }
 
 static MMRESULT WINAPI Hooked_JoyGetDevCapsA(UINT id, LPJOYCAPSA caps, UINT cb) {
@@ -327,18 +331,30 @@ static MMRESULT WINAPI Hooked_JoyGetPosEx(UINT id, LPJOYINFOEX info) {
     BuildJoyMap();
     if (g_joyRealCount == 0 && g_swBridge == 1) {
         if (id != 0 || !info) return JOYERR_PARMS;
-        DIJOYSTATE js; memset(&js, 0, sizeof(js));
-        void** dvt = *(void***)g_swDev;
-        HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPVOID))dvt[9])(g_swDev, sizeof(js), &js);
-        if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
-            ((HRESULT (STDMETHODCALLTYPE*)(void*))dvt[7])(g_swDev);
-            hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPVOID))dvt[9])(g_swDev, sizeof(js), &js);
-        }
+        static DIJOYSTATE g_cachedJs;
+        static DWORD g_lastPoll = 0;
+        static bool g_hasCache = false;
+        DIJOYSTATE js;
         static int nlogp = 0;
         static bool loggedFail = false;
-        if (FAILED(hr)) {
-            if (!loggedFail) { loggedFail = true; LogMsg("[SWDI] GetDeviceState failed hr=0x%08X\n", (unsigned)hr); }
-            return JOYERR_UNPLUGGED;
+        DWORD now = GetTickCount();
+        if (g_hasCache && (now - g_lastPoll) < 8) {
+            js = g_cachedJs;   // v6: reuse last state for 8 ms (one device poll per frame at most)
+        } else {
+            memset(&js, 0, sizeof(js));
+            void** dvt = *(void***)g_swDev;
+            HRESULT hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPVOID))dvt[9])(g_swDev, sizeof(js), &js);
+            if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
+                ((HRESULT (STDMETHODCALLTYPE*)(void*))dvt[7])(g_swDev);
+                hr = ((HRESULT (STDMETHODCALLTYPE*)(void*, DWORD, LPVOID))dvt[9])(g_swDev, sizeof(js), &js);
+            }
+            if (FAILED(hr)) {
+                if (!loggedFail) { loggedFail = true; LogMsg("[SWDI] GetDeviceState failed hr=0x%08X\n", (unsigned)hr); }
+                return JOYERR_UNPLUGGED;
+            }
+            g_cachedJs = js;
+            g_lastPoll = now;
+            g_hasCache = true;
         }
         if (nlogp < 4) {
             nlogp++;
@@ -446,7 +462,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing joystick probe v5 (filter only, no bridge) ===\n");
+        LogMsg("=== X-Wing joystick probe bridge v6 (8ms state cache) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
