@@ -137,6 +137,38 @@ static void LoadDictionary() {
 }
 
 
+// v92: dictionary keys may use '#' for a number ("Laser hits: # of # (#%)").
+// The drawn line's digit runs are put back into the Korean line in order.
+static std::wstring g_numTplOut;
+static const std::wstring* LookupNumberTemplate(const std::string& k) {
+    if (k.empty()) return NULL;
+    std::string mask;
+    std::vector<std::string> nums;
+    for (size_t i = 0; i < k.size();) {
+        unsigned char c = (unsigned char)k[i];
+        if (c >= '0' && c <= '9') {
+            size_t j = i;
+            while (j < k.size() && k[j] >= '0' && k[j] <= '9') ++j;
+            nums.push_back(k.substr(i, j - i));
+            mask.push_back('#');
+            i = j;
+        } else { mask.push_back(k[i]); ++i; }
+    }
+    if (nums.empty()) return NULL;
+    auto it = g_dict.find(mask);
+    if (it == g_dict.end()) return NULL;
+    g_numTplOut.clear();
+    size_t n = 0;
+    for (size_t i = 0; i < it->second.size(); ++i) {
+        wchar_t ch = it->second[i];
+        if (ch == L'#') {
+            if (n < nums.size()) { g_numTplOut += Utf8ToWide(nums[n]); ++n; }
+            else g_numTplOut.push_back(L'#');
+        } else g_numTplOut.push_back(ch);
+    }
+    return &g_numTplOut;
+}
+
 static const std::wstring* LookupDict(const char* s) {
     auto it = g_dict.find(std::string(s));
     if (it != g_dict.end()) return &it->second;
@@ -152,7 +184,12 @@ static const std::wstring* LookupDict(const char* s) {
         }
         while (!k.empty() && (k.back() == ' ' || k.back() == '\r' || k.back() == '\n')) k.pop_back();
         { size_t lead = 0; while (lead < k.size() && k[lead] == ' ') ++lead; if (lead) k.erase(0, lead); }
-        if (!k.empty()) { auto jt = g_dict.find(k); if (jt != g_dict.end()) return &jt->second; }
+        if (!k.empty()) {
+            auto jt = g_dict.find(k);
+            if (jt != g_dict.end()) return &jt->second;
+            const std::wstring* nt = LookupNumberTemplate(k);
+            if (nt) return nt;
+        }
     }
 
     size_t n = strlen(s);
