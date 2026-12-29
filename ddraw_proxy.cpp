@@ -236,14 +236,15 @@ static HFONT GetKoreanFont(int pxHeight) {
 
 // v91: selectable 8-bit briefing font (20 presets), chosen with tie95_font.txt next to the game exe.
 // v93: presets 21..25 add thinner faces at 11px.
-// First line of tie95_font.txt is a number 1..25 (anything after line 1 is ignored as comments).
+// v94: presets 26..30 add 10px candidates.
+// First line of tie95_font.txt is a number 1..30 (anything after line 1 is ignored as comments).
 struct BriefPreset {
     const wchar_t* face;
     int px;
     int weight;
     const char* label;
 };
-static const BriefPreset kBriefPresets[25] = {
+static const BriefPreset kBriefPresets[30] = {
     { L"Dotum",         11, FW_NORMAL, "Dotum Normal 11px" },
     { L"Dotum",         12, FW_NORMAL, "Dotum Normal 12px" },
     { L"Dotum",         11, FW_BOLD,   "Dotum Bold 11px (v90)" },
@@ -270,8 +271,14 @@ static const BriefPreset kBriefPresets[25] = {
     { L"Batang", 11, FW_NORMAL, "Batang Normal 11px" },
     { L"Gungsuh", 11, FW_NORMAL, "Gungsuh Normal 11px" },
     { L"BatangChe", 11, FW_NORMAL, "BatangChe Normal 11px" },
+    // v94: 10px candidates
+    { L"Malgun Gothic Semilight", 10, FW_NORMAL, "Malgun Gothic Semilight 10px" },
+    { L"Malgun Gothic", 10, FW_NORMAL, "Malgun Gothic Normal 10px" },
+    { L"Dotum", 10, FW_NORMAL, "Dotum Normal 10px" },
+    { L"Gulim", 10, FW_NORMAL, "Gulim Normal 10px" },
+    { L"Malgun Gothic", 10, FW_LIGHT, "Malgun Gothic Light(300) 10px" },
 };
-static const int kBriefPresetCount = 25;
+static const int kBriefPresetCount = 30;
 static int g_briefMode = 1;
 static void LoadBriefFontMode() {
     char buf[128] = {0};
