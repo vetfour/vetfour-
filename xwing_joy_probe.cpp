@@ -130,10 +130,20 @@ static bool g_diVtHookDone = false;
 
 struct DiEnumCtx { void* cb; void* ref; };
 
+// Only joystick/gamepad-type devices may be filtered. Keyboards and mice must never be skipped
+// (v2 fix: the Razer Huntsman keyboard was being dropped by the name filter -> ESC dead).
+static bool IsGameControllerType(DWORD t) {
+    DWORD k = t & 0xFF;
+    if (k >= 4 && k <= 7) return true;          // DirectInput 7: joystick, gamepad, driving, flight
+    if (k >= 0x14 && k <= 0x19) return true;    // DirectInput 8: joystick .. flight
+    return false;
+}
+
 static BOOL CALLBACK DiEnumFilterCb(LPCDIDEVICEINSTANCEA inst, LPVOID ref) {
     if (!inst) return DIENUM_CONTINUE;
     DiEnumCtx* ctx = (DiEnumCtx*)ref;
-    bool skip = IsRazerVirtualName(inst->tszInstanceName, inst->tszProductName);
+    bool skip = IsGameControllerType(inst->dwDevType) &&
+                IsRazerVirtualName(inst->tszInstanceName, inst->tszProductName);
     LogMsg("[DI-ENUM] type=0x%08X name='%s' product='%s'%s\n",
            inst->dwDevType, inst->tszInstanceName, inst->tszProductName, skip ? "  -> SKIP" : "");
     if (skip) return DIENUM_CONTINUE;
@@ -476,8 +486,8 @@ static DWORD WINAPI JoyHookThread(LPVOID) {
         return 0;
     }
     // keep watching for a while for late .data copies of the same pointers
-    for (int i = 0; i < 400; ++i) {
-        Sleep(50);
+    for (int i = 0; i < 60; ++i) {
+        Sleep(100);
         HMODULE h = GetModuleHandleA("music.dll");
         if (h) {
             for (int k = 0; k < 3; ++k) {
@@ -533,7 +543,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing joystick probe bridge (dsound.dll proxy) ===\n");
+        LogMsg("=== X-Wing joystick probe bridge v2 (dsound.dll proxy) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
