@@ -286,12 +286,8 @@ static UINT WINAPI Hooked_JoyGetNumDevs(void) {
             LogMsg("\n");
         }
     }
-    if (InitSideWinderBridge()) {
-        if (nlogs++ < 8) LogMsg("[JOY] joyGetNumDevs -> bridge device 0 (real=%u)\n", real);
-        return 1;
-    }
-    if (nlogs++ < 8) LogMsg("[JOY] joyGetNumDevs real=%u filtered=0 (no bridge)\n", real);
-    return real;
+    if (nlogs++ < 8) LogMsg("[JOY] v5 filter-only: real=%u -> returning %d\n", real, g_joyRealCount);
+    return (UINT)g_joyRealCount;
 }
 
 static MMRESULT WINAPI Hooked_JoyGetDevCapsA(UINT id, LPJOYCAPSA caps, UINT cb) {
@@ -450,7 +446,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing joystick probe bridge v4 (no game DirectInput hook) ===\n");
+        LogMsg("=== X-Wing joystick probe v5 (filter only, no bridge) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
