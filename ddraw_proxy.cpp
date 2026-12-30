@@ -56,8 +56,11 @@ static void LoadSystemDSound() {
     g_fn_DirectSoundCaptureEnumW = GetProcAddress(g_ds, "DirectSoundCaptureEnumerateW");
 }
 
+static volatile LONG g_dsCalled = 0;   // v7: set on first proxied DirectSound call (signals the game code is running)
+
 static void EnsureDS() {
     if (!g_ds) LoadSystemDSound();
+    InterlockedExchange(&g_dsCalled, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -448,6 +451,234 @@ static DWORD WINAPI MsgBoxHookThread(LPVOID) {
     return 0;
 }
 
+// ---------------------------------------------------------------------------
+// v7: memory dump of the SteamStub-decrypted image (.text / .rdata / .data)
+//     One dump per process, once the game's window is visible (or DirectSound
+//     was proxied). Writes next to the game exe (current directory):
+//       xwing95_dump_text.bin / xwing95_dump_rdata.bin / xwing95_dump_data.bin
+//       xwing95_memdump.bin      (full SizeOfImage, file offset = RVA)
+//       xwing95_dump_info.txt    (base / RVA / sizes / first 16 bytes / diff vs disk)
+// ---------------------------------------------------------------------------
+static volatile LONG g_dumpDone = 0;
+static uint8_t* g_diskPe = NULL;
+
+static BOOL CALLBACK DumpFindWndProc(HWND hwnd, LPARAM lp) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId()) return TRUE;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    RECT r; memset(&r, 0, sizeof(r));
+    if (!GetWindowRect(hwnd, &r)) return TRUE;
+    if ((r.right - r.left) < 64 || (r.bottom - r.top) < 64) return TRUE;
+    *(HWND*)lp = hwnd;
+    return FALSE;
+}
+
+static void DumpHex16(const uint8_t* p, char* out /* needs 33 bytes */) {
+    static const char* hx = "0123456789abcdef";
+    for (int i = 0; i < 16; ++i) {
+        out[i * 2] = hx[(p[i] >> 4) & 0xF];
+        out[i * 2 + 1] = hx[p[i] & 0xF];
+    }
+    out[32] = 0;
+}
+
+static void DumpSectionName(const IMAGE_SECTION_HEADER* s, char* out /* needs 9 bytes */) {
+    memcpy(out, s->Name, 8);
+    out[8] = 0;
+    for (int i = 7; i >= 0 && out[i] == ' '; --i) out[i] = 0;
+}
+
+static uint8_t* LoadDiskPe(const char* path) {
+    if (g_diskPe) return g_diskPe;
+    FILE* f = NULL;
+    if (fopen_s(&f, path, "rb") != 0 || !f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0x100) { fclose(f); return NULL; }
+    uint8_t* buf = (uint8_t*)malloc((size_t)sz);
+    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        if (buf) free(buf);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    if (((IMAGE_DOS_HEADER*)buf)->e_magic != IMAGE_DOS_SIGNATURE ||
+        ((IMAGE_NT_HEADERS*)(buf + ((IMAGE_DOS_HEADER*)buf)->e_lfanew))->Signature != IMAGE_NT_SIGNATURE) {
+        free(buf);
+        return NULL;
+    }
+    g_diskPe = buf;
+    return g_diskPe;
+}
+
+// count bytes in memory that differ from the same RVA in the on-disk exe file
+static DWORD DumpDiffFromDisk(const uint8_t* mem, const char* exePath, DWORD rawPtr, DWORD rawSize, DWORD vsize, DWORD* outCompared) {
+    *outCompared = 0;
+    FILE* f = NULL;
+    if (fopen_s(&f, exePath, "rb") != 0 || !f) return 0;
+    DWORD n = rawSize < vsize ? rawSize : vsize;
+    uint8_t* buf = (uint8_t*)malloc(n ? n : 1);
+    DWORD diff = 0;
+    if (buf && n && fseek(f, (long)rawPtr, SEEK_SET) == 0 && fread(buf, 1, n, f) == n) {
+        *outCompared = n;
+        for (DWORD i = 0; i < n; ++i) if (buf[i] != mem[i]) ++diff;
+    }
+    if (buf) free(buf);
+    fclose(f);
+    return diff;
+}
+
+static void DumpNow(const char* reason) {
+    if (InterlockedExchange(&g_dumpDone, 1) != 0) {
+        LogMsg("[DUMP] already dumped, skip (%s)\n", reason);
+        return;
+    }
+    char exePath[MAX_PATH] = {0};
+    GetModuleFileNameA(NULL, exePath, MAX_PATH);
+    HMODULE hMod = GetModuleHandleA(NULL);
+    uint8_t* base = (uint8_t*)hMod;
+    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
+    IMAGE_NT_HEADERS* nt = NULL;
+    if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0 && dos->e_lfanew < 0x2000) {
+        IMAGE_NT_HEADERS* cand = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
+        if (cand->Signature == IMAGE_NT_SIGNATURE) nt = cand;
+    }
+    const char* hdrSrc = "memory";
+    if (!nt) {
+        uint8_t* disk = LoadDiskPe(exePath);
+        if (disk) { nt = (IMAGE_NT_HEADERS*)(disk + ((IMAGE_DOS_HEADER*)disk)->e_lfanew); hdrSrc = "disk"; }
+    }
+    if (!nt) { LogMsg("[DUMP] FAILED: no PE header (memory or disk)\n"); return; }
+
+    DWORD imgSize = nt->OptionalHeader.SizeOfImage;
+    DWORD imgBase = nt->OptionalHeader.ImageBase;
+    DWORD entry = nt->OptionalHeader.AddressOfEntryPoint;
+    int nsec = nt->FileHeader.NumberOfSections;
+    LogMsg("[DUMP] start: reason=%s hdr=%s base=%p imagebase=0x%08X sizeofimage=0x%X entryRVA=0x%X sections=%d\n",
+           reason, hdrSrc, base, imgBase, imgSize, entry, nsec);
+
+    FILE* info = NULL;
+    fopen_s(&info, "xwing95_dump_info.txt", "w");
+    SYSTEMTIME st; GetLocalTime(&st);
+    if (info) {
+        fprintf(info, "XWING95 memory dump info\r\n");
+        fprintf(info, "time: %04d-%02d-%02d %02d:%02d:%02d\r\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        fprintf(info, "reason: %s\r\n", reason);
+        fprintf(info, "header source: %s\r\n", hdrSrc);
+        fprintf(info, "exe: %s\r\n", exePath);
+        fprintf(info, "module base: 0x%08X\r\n", (unsigned)(uintptr_t)base);
+        fprintf(info, "image base: 0x%08X\r\n", imgBase);
+        fprintf(info, "size of image: 0x%X (%u)\r\n", imgSize, imgSize);
+        fprintf(info, "entry point RVA: 0x%X\r\n", entry);
+        fprintf(info, "full image: xwing95_memdump.bin (file offset = RVA)\r\n\r\n");
+        fprintf(info, "sections:\r\n");
+    }
+
+    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nsec; ++i) {
+        char nm[9]; DumpSectionName(&sec[i], nm);
+        DWORD rva = sec[i].VirtualAddress;
+        DWORD vsize = sec[i].Misc.VirtualSize;
+        DWORD va = (DWORD)(uintptr_t)(base + rva);
+        const uint8_t* sp = base + rva;
+        DWORD oldProt = 0;
+        bool protChanged = false;
+        if (vsize && VirtualProtect((LPVOID)(uintptr_t)sp, vsize, PAGE_EXECUTE_READWRITE, &oldProt)) protChanged = true;
+        char hex[33] = {0};
+        if (vsize >= 16) DumpHex16(sp, hex);
+        else {
+            uint8_t tmp[16]; memset(tmp, 0, sizeof(tmp));
+            if (vsize) memcpy(tmp, sp, vsize);
+            DumpHex16(tmp, hex);
+        }
+        DWORD compared = 0, diff = 0;
+        bool wanted = (_stricmp(nm, ".text") == 0 || _stricmp(nm, ".rdata") == 0 || _stricmp(nm, ".data") == 0);
+        if (wanted) diff = DumpDiffFromDisk(sp, exePath, sec[i].PointerToRawData, sec[i].SizeOfRawData, vsize, &compared);
+        LogMsg("[DUMP] section %s RVA=0x%X VA=0x%08X vsize=0x%X rawsize=0x%X ch=0x%08X first16=%s%s%lu/%lu\n",
+               nm, rva, va, vsize, sec[i].SizeOfRawData, sec[i].Characteristics, hex,
+               wanted ? " differsFromDisk=" : "", diff, compared);
+        if (info) {
+            fprintf(info, "  %-8s VA=0x%08X RVA=0x%X VirtualSize=0x%X RawPtr=0x%X RawSize=0x%X Characteristics=0x%08X first16=%s",
+                    nm, va, rva, vsize, sec[i].PointerToRawData, sec[i].SizeOfRawData, sec[i].Characteristics, hex);
+            if (wanted) fprintf(info, " differsFromDisk=%lu/%lu", diff, compared);
+            fprintf(info, "\r\n");
+        }
+        if (wanted) {
+            char fname[64];
+            sprintf_s(fname, "xwing95_dump_%s.bin", nm + 1);
+            FILE* f = NULL;
+            fopen_s(&f, fname, "wb");
+            DWORD wrote = 0;
+            if (f) { wrote = (DWORD)fwrite(sp, 1, vsize, f); fclose(f); }
+            LogMsg("[DUMP] wrote %s: %lu bytes (asked %lu)\n", fname, wrote, vsize);
+            if (info) fprintf(info, "           file: %s (%lu bytes)\r\n", fname, wrote);
+        }
+        if (protChanged) VirtualProtect((LPVOID)(uintptr_t)sp, vsize, oldProt, &oldProt);
+    }
+
+    FILE* fi = NULL;
+    fopen_s(&fi, "xwing95_memdump.bin", "wb");
+    DWORD totalWritten = 0;
+    if (fi) {
+        DWORD pos = 0;
+        static uint8_t zeros[4096];
+        while (pos < imgSize) {
+            uint8_t* p = base + pos;
+            MEMORY_BASIC_INFORMATION mbi;
+            if (!VirtualQuery(p, &mbi, sizeof(mbi))) break;
+            DWORD chunk = (DWORD)(((uint8_t*)mbi.BaseAddress + mbi.RegionSize) - p);
+            if (chunk == 0) break;
+            if (chunk > imgSize - pos) chunk = imgSize - pos;
+            if (mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) {
+                totalWritten += (DWORD)fwrite(p, 1, chunk, fi);
+            } else {
+                DWORD left = chunk;
+                while (left > 0) {
+                    DWORD z = left > (DWORD)sizeof(zeros) ? (DWORD)sizeof(zeros) : left;
+                    fwrite(zeros, 1, z, fi);
+                    totalWritten += z;
+                    left -= z;
+                }
+            }
+            pos += chunk;
+        }
+        fclose(fi);
+    }
+    LogMsg("[DUMP] wrote xwing95_memdump.bin: %lu bytes (image size %lu)\n", totalWritten, imgSize);
+    if (info) { fprintf(info, "full image written: %lu bytes\r\n", totalWritten); fclose(info); }
+    LogMsg("[DUMP] DONE\n");
+}
+
+static DWORD WINAPI MemDumpThread(LPVOID) {
+    DWORD t0 = GetTickCount();
+    for (int i = 0; i < 1200; ++i) {
+        HWND wnd = NULL;
+        EnumWindows(DumpFindWndProc, (LPARAM)&wnd);
+        DWORD el = GetTickCount() - t0;
+        if (wnd && el >= 4000) {
+            char cls[128] = {0}, ttl[256] = {0};
+            GetClassNameA(wnd, cls, sizeof(cls));
+            GetWindowTextA(wnd, ttl, sizeof(ttl));
+            LogMsg("[DUMP] game window found at %lu ms: hwnd=%p class='%s' title='%s'\n", (unsigned long)el, wnd, cls, ttl);
+            Sleep(2000);
+            char reason[256];
+            sprintf_s(reason, "game window visible (class='%s' title='%s') + 2s", cls, ttl);
+            DumpNow(reason);
+            return 0;
+        }
+        if (g_dsCalled && el >= 8000) {
+            DumpNow("DirectSoundCreate proxied + 8s");
+            return 0;
+        }
+        Sleep(100);
+    }
+    LogMsg("[DUMP] no window / DirectSoundCreate within 120s, dumping anyway\n");
+    DumpNow("timeout 120s");
+    return 0;
+}
+
 extern "C" {
     __declspec(naked) void __stdcall Proxy_DirectSoundCreate() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundCreate } }
     __declspec(naked) void __stdcall Proxy_DirectSoundEnumerateA() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundEnumerateA } }
@@ -462,13 +693,15 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing joystick probe bridge v6 (8ms state cache) ===\n");
+        LogMsg("=== X-Wing joystick probe bridge v7 (v6 + SteamStub memory dump) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
         LoadSystemDSound();
         CreateThread(NULL, 0, JoyHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, MsgBoxHookThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, MemDumpThread, NULL, 0, NULL);
+        LogMsg("[DUMP] memory dump thread started (waits for game window)\n");
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_log) { fclose(g_log); g_log = NULL; }
     }
