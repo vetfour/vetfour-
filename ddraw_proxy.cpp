@@ -1,4 +1,6 @@
-// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v10 — dsound.dll proxy (x86)
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v11 — dsound.dll proxy (x86)
+// v11 = v10 + extra number templates (Level #/#, Mission # with # Points, Continue Tour *,
+//       Spacecraft # of #, DIS:#.#) + dict 3468 lines (v11 additions + briefing line-alignment fixes).
 // v10 = v9 + fixes for the three miss causes seen in the v9 log:
 //   * inline colour tags 0x01/0x02: clean lookup key (tags stripped, spaces collapsed) and
 //     Korean values are sanitised so no control byte ever reaches GDI TextOutW
@@ -907,6 +909,11 @@ static const XWNumTemplate kNumTemplates[] = {
     { "A-Wing has a best score of #",     L"A-\uC719 \uCD5C\uACE0 \uC810\uC218 #\uC810" },
     { "B-Wing has a best score of #",     L"B-\uC719 \uCD5C\uACE0 \uC810\uC218 #\uC810" },
     { "Flight Cadet *",                   L"\uBE44\uD589 \uC0DD\uB3C4 *" },
+    { "Level #/#",                        L"\uB808\uBCA8 #/#" },
+    { "Mission # with # Points",          L"\uC784\uBB34 # \u00B7 #\uC810" },
+    { "Continue Tour *",                  L"\uD22C\uC5B4 * \uACC4\uC18D\uD558\uAE30" },
+    { "Spacecraft # of #",                L"\uC6B0\uC8FC\uC120 # / #" },
+    { "DIS:#.#",                          L"\uAC70\uB9AC: #.#" },
 };
 static std::wstring g_numTplKo;
 
@@ -1484,7 +1491,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing Korean patch v10 (joy bridge v6 + 16b HUD + 8b menu/briefing + color-tag/num-tpl) ===\n");
+        LogMsg("=== X-Wing Korean patch v11 (joy bridge v6 + 16b HUD + 8b menu/briefing + v11 dict) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
