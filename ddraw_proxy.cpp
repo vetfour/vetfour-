@@ -1,6 +1,10 @@
-// X-Wing (XWING95 / Collector's Series, 1998) joystick probe — dsound.dll proxy (x86)
-// Purpose: find out why the SideWinder joystick is not detected in X-WING95.EXE and serve it
-// through the same approach used for TIE95 (v47 filter + v61 DirectInput bridge).
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v9 — dsound.dll proxy (x86)
+// v9 = v6 joystick bridge (unchanged) + Korean TTF rendering:
+//   * 16-bit HUD/status strings via DrawColoredString 0x40BB90 / MeasureColoredString 0x423960
+//   * 8-bit menu/briefing/options via glyph blitter 0x4770A0
+//   * dictionary: xwing_korean_dict.tsv (UTF-8, EN<TAB>KO)
+// Old probe notes (v1): the SideWinder joystick is bridged through TIE95's approach
+// (v47 filter + v61 DirectInput bridge).
 //
 // Works without any hard-coded game addresses:
 //   * DINPUT.dll!DirectInputCreateA is found by scanning the main module for the pointer.
@@ -19,6 +23,12 @@
 #include <stdint.h>
 #include <mmsystem.h>
 #include <dinput.h>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#include <utility>
+
+#pragma comment(lib, "gdi32.lib")
 
 static HMODULE g_ds = NULL;
 static FILE* g_log = NULL;
@@ -711,32 +721,45 @@ static DWORD WINAPI MemDumpThread(LPVOID) {
 }
 
 
-// ================= v8: text output logging hooks (logging-only) =================
-// Addresses come from the v7 SteamStub-decrypted dump (see XWING95_HOOK_MAP.md).
-//   0x0040BB90 DrawColoredString(const char* s)  - twin of TIE95 0x0041D680 flight DrawText
-//               prologue: 56 8B 74 24 08 8A 06 (7 bytes)
-//   0x00423960 MeasureColoredString(const char* s) -> short - twin of TIE95 0x004894B0
-//               prologue: A0 E0 BA 62 00 8B 54 24 04 (9 bytes)
-//   0x004770A0 glyph blitter (7 cdecl args) - 83 EC 30 0F BF 4C 24 40 (8 bytes)
-// Every hook is installed only when the prologue bytes match the dump exactly and always
-// calls the original function, so rendering is unchanged. Log: xwing_text_log.txt
-#define XW_ADDR_DRAW_COLORED_STRING 0x0040BB90u
-#define XW_ADDR_MEASURE_COLORED     0x00423960u
-#define XW_ADDR_GLYPH_BLIT          0x004770A0u
+// ================= v9: Korean TTF rendering hooks (16b HUD + 8b menu/briefing) =================
+// Addresses come from the v7 SteamStub-decrypted dump (see XWING95_HOOK_MAP.md) and were
+// confirmed in the v8 text logs:
+//   0x0040BB90 DrawColoredString(const char* s)     prologue: 56 8B 74 24 08 8A 06 (7 bytes)
+//               -> deals with <0x10 / 0xFE xx colour codes and calls DrawChar via [0x62AFF8]
+//   0x00423960 MeasureColoredString(const char* s)  prologue: A0 E0 BA 62 00 8B 54 24 04 (9 bytes)
+//   0x004770A0 glyph blitter (7 cdecl args)         prologue: 83 EC 30 0F BF 4C 24 40 (8 bytes)
+//
+// 0x004770A0 verified by disassembling the decrypted code (caller 0x473430):
+//   a1 = font struct ptr   (height at +0x0E, byte +0x14, shadow colour byte +0x16, shadow flag +0x18)
+//   a2 = const char* string (loop reads chars until 0; 1/2 = colour tag, 0x0A newline)
+//   a3 = x (low 16 bits used: movsx cx, word [esp+...])
+//   a4 = y (low 16 bits used)
+//   a5 = colour byte (low 8 bits used: mov bl, byte [esp+...])
+//   a6 = glyph width table  (= a1 + 0x20 in every v8 log line)
+//   a7 = glyph bitmap data
+//   cdecl (ends with: add esp,0x30 ; ret)
+//
+// 8-bit surface: *(uint8_t**)0x5BECB8  (0x49E010 allocates 0x4B000 = 640x480 bytes and sets
+//               pitch [0x5BECCC] = 0x280 = 640)
+// 8-bit text clip rect (set by 0x46D690: arg1->left, arg2->top, arg3->width, arg4->height):
+//   left [0x4FC4E8], top [0x4FC4EC], width [0x4FC4F0], height [0x4FC4E4]  (default 0,0,640,480)
+//
+// 16-bit HUD surface: framebuffer [0x4C9BFC], per-scanline byte offsets u32[480] at 0x6380C0,
+//   16-bit palette u16[256] at 0x62D160. Only rendered when mode ([0x4CF0B8]) is 0x111 / 0x1FF
+//   and the DrawChar slot [0x62AFF8] is the 16-bit implementation 0x00420450.
+//
+// Safety: only dictionary hits whose value contains Hangul are drawn; every other string, abnormal
+// surface/coordinate/bounds, or failure to draw falls straight through to the original function.
 
-#define XW_ADDR_CURSOR_X      0x00637354u  // short
-#define XW_ADDR_CURSOR_Y      0x0063734Eu  // short
-#define XW_ADDR_TEXT_COLOR    0x0062B4F4u  // byte
-#define XW_ADDR_SHADOW_COLOR  0x0063734Cu  // byte
-#define XW_ADDR_FONT_DATA     0x0062BA94u  // dword*
-#define XW_ADDR_FONT_STRIDE   0x0062BB12u  // word
-#define XW_ADDR_LINE_HEIGHT   0x0062AFF3u  // byte
-#define XW_ADDR_BOUND_LEFT    0x0062AFF6u  // word
-#define XW_ADDR_BOUND_RIGHT   0x0062BB10u  // word
-#define XW_ADDR_BOUND_TOP     0x0063736Au  // word
-#define XW_ADDR_BOUND_BOTTOM  0x00637348u  // word
-#define XW_ADDR_FRAMEBUF      0x004C9BFCu  // dword (active framebuffer pointer)
-#define XW_ADDR_MODE          0x004CF0B8u  // dword (mode code; 0x13 = 8-bit VGA path)
+#define XW_ADDR_PALETTE16     0x0062D160u
+#define XW_ADDR_LINES16       0x006380C0u
+#define XW_ADDR_8B_SURFACE    0x005BECB8u
+#define XW_ADDR_8B_PITCH      0x005BECCCu
+#define XW_ADDR_CLIP_LEFT     0x004FC4E8u
+#define XW_ADDR_CLIP_TOP      0x004FC4ECu
+#define XW_ADDR_CLIP_WIDTH    0x004FC4F0u
+#define XW_ADDR_CLIP_HEIGHT   0x004FC4E4u
+#define XW_ADDR_DRAWCHAR_SLOT 0x0062AFF8u
 
 typedef void  (__cdecl *DrawColoredStringFn)(const char* s);
 typedef short (__cdecl *MeasureColoredStringFn)(const char* s);
@@ -749,108 +772,500 @@ static uint8_t g_trampDrawColored[32];
 static uint8_t g_trampMeasureColored[32];
 static uint8_t g_trampGlyphBlit[32];
 
+// ---------------------------------------------------------------- dictionary (UTF-8 EN<TAB>KO)
+static std::unordered_map<std::string, std::wstring> g_dict;
+static int g_dictCount = 0;
 static FILE* g_textLog = NULL;
-static int g_textLineCount = 0;
-static uint32_t g_seenHash[16384];
-static int g_seenUsed = 0;
+static FILE* g_unmatchedLog = NULL;
+static int g_textLogLines = 0;
+static std::unordered_map<std::string, int> g_seenText;
+static std::unordered_map<std::string, int> g_seenUnmatched;
 
-static uint32_t Fnv1a(const char* s) {
-    uint32_t h = 2166136261u;
-    while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; }
-    return h ? h : 1u;
+static std::string WideToUtf8Str(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), NULL, 0, NULL, NULL);
+    if (n <= 0) return "";
+    std::string o((size_t)n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &o[0], n, NULL, NULL);
+    return o;
 }
-// returns true if the hash was already present
-static bool SeenBefore(uint32_t h) {
-    if (g_seenUsed == 0) { memset(g_seenHash, 0, sizeof(g_seenHash)); }
-    if (g_seenUsed >= 16000) return true;
-    uint32_t idx = h & 16383u;
-    for (int k = 0; k < 64; ++k) {
-        uint32_t cur = g_seenHash[(idx + k) & 16383u];
-        if (cur == 0) { g_seenHash[(idx + k) & 16383u] = h; ++g_seenUsed; return false; }
-        if (cur == h) return true;
+
+static std::wstring Utf8ToWideStr(const std::string& utf8) {
+    if (utf8.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), NULL, 0);
+    if (n <= 0) return L"";
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), &w[0], n);
+    return w;
+}
+
+static bool HasHangulW(const std::wstring& w) {
+    for (size_t i = 0; i < w.size(); ++i) {
+        wchar_t c = w[i];
+        if ((c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x3131 && c <= 0x318E)) return true;
+    }
+    return false;
+}
+
+static void LoadDictionary() {
+    FILE* f = NULL;
+    fopen_s(&f, "xwing_korean_dict.tsv", "rb");
+    if (!f) {
+        LogMsg("[KO] [ERR] xwing_korean_dict.tsv not found - running without dictionary\n");
+        return;
+    }
+    char line[4096];
+    int count = 0;
+    bool first = true;
+    while (fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        if (first && s.size() >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF)
+            s = s.substr(3);
+        first = false;
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
+        if (s.empty() || s[0] == '#') continue;
+        size_t tab = s.find('\t');
+        if (tab == std::string::npos) continue;
+        std::string en = s.substr(0, tab);
+        std::string ko = s.substr(tab + 1);
+        if (!en.empty() && !ko.empty()) {
+            g_dict[en] = Utf8ToWideStr(ko);
+            ++count;
+        }
+    }
+    fclose(f);
+    g_dictCount = count;
+    LogMsg("[KO] Loaded %d entries from xwing_korean_dict.tsv\n", count);
+}
+
+// 16-bit HUD lookup (port of TIE95 LookupFlightDict): exact, trailing punctuation,
+// then variants that drop 0xFE xx colour codes / normalise 0x01/0x02 tags to [ ].
+static const std::wstring* LookupFlightDict(const char* s, std::string* keyOut) {
+    if (!s || !*s || g_dict.empty()) return NULL;
+    std::string raw(s);
+    auto it = g_dict.find(raw);
+    if (it != g_dict.end() && HasHangulW(it->second)) { if (keyOut) *keyOut = raw; return &it->second; }
+    {
+        size_t n = raw.size();
+        while (n > 1 && (raw[n - 1] == '.' || raw[n - 1] == '!' || raw[n - 1] == '?')) --n;
+        if (n != raw.size()) {
+            std::string t(raw.data(), n);
+            auto jt = g_dict.find(t);
+            if (jt != g_dict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = t; return &jt->second; }
+        }
+    }
+    for (int mode = 0; mode < 4; ++mode) {
+        std::string k; k.reserve(raw.size());
+        for (size_t i = 0; i < raw.size(); ++i) {
+            unsigned char c = (unsigned char)raw[i];
+            if (c == 0xFE) { ++i; continue; }
+            if (mode == 0) { k.push_back((char)c); }
+            else if (mode == 1) { if (c == 0x02) k.push_back('['); else if (c == 0x01) k.push_back(']'); else if (c >= 0x20) k.push_back((char)c); }
+            else if (mode == 2) { if (c >= 0x20) k.push_back((char)c); }
+            else { if (c == 0x02) k.push_back('['); else if (c == 0x01) k.push_back(']'); else k.push_back((char)c); }
+        }
+        while (!k.empty() && (k.back() == ' ' || k.back() == '\r' || k.back() == '\n')) k.pop_back();
+        if (k.empty()) continue;
+        auto jt = g_dict.find(k);
+        if (jt != g_dict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = k; return &jt->second; }
+    }
+    return NULL;
+}
+
+// 8-bit menu/briefing lookup: exact, then trimmed variants with 0x01/0x02 tags -> [ ] and stripped.
+static const std::wstring* LookupDict8(const char* s, std::string* keyOut) {
+    if (!s || !*s || g_dict.empty()) return NULL;
+    std::string raw(s);
+    auto it = g_dict.find(raw);
+    if (it != g_dict.end() && HasHangulW(it->second)) { if (keyOut) *keyOut = raw; return &it->second; }
+    for (int mode = 0; mode < 2; ++mode) {
+        std::string k; k.reserve(raw.size());
+        for (size_t i = 0; i < raw.size(); ++i) {
+            unsigned char c = (unsigned char)raw[i];
+            if (mode == 0) { if (c == 0x02) k.push_back('['); else if (c == 0x01) k.push_back(']'); else if (c >= 0x20) k.push_back((char)c); }
+            else { if (c >= 0x20) k.push_back((char)c); }
+        }
+        while (!k.empty() && (unsigned char)k.back() <= ' ') k.pop_back();
+        size_t lead = 0; while (lead < k.size() && (unsigned char)k[lead] <= ' ') ++lead;
+        if (lead) k.erase(0, lead);
+        if (k.empty()) continue;
+        auto jt = g_dict.find(k);
+        if (jt != g_dict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = k; return &jt->second; }
+    }
+    return NULL;
+}
+
+// ---------------------------------------------------------------- logging (concise, capped)
+static void EscapeForLogStr(const char* s, std::string* out) {
+    out->clear();
+    if (!s) return;
+    for (size_t i = 0; s[i]; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c < 0x7F) out->push_back((char)c);
+        else { char b[8]; sprintf_s(b, "\\x%02X", c); *out += b; }
+    }
+}
+
+static void LogTextOnce(const std::string& line) {
+    if (!g_textLog) return;
+    if (g_textLogLines >= 1000) return;
+    if (g_seenText.find(line) != g_seenText.end()) return;
+    g_seenText[line] = 1;
+    ++g_textLogLines;
+    fprintf(g_textLog, "%s\n", line.c_str());
+    fflush(g_textLog);
+}
+
+static void LogUnmatchedStr(const char* s) {
+    if (!s) return;
+    std::string t(s);
+    while (!t.empty() && (unsigned char)t.front() <= ' ') t.erase(t.begin());
+    while (!t.empty() && (unsigned char)t.back() <= ' ') t.pop_back();
+    if (t.size() < 2 || t.size() > 300) return;
+    bool anyPrint = false;
+    for (size_t i = 0; i < t.size(); ++i) if ((unsigned char)t[i] >= 0x20) { anyPrint = true; break; }
+    if (!anyPrint) return;
+    std::string esc; EscapeForLogStr(t.c_str(), &esc);
+    if (g_unmatchedLog && g_seenUnmatched.size() < 800 && g_seenUnmatched.find(esc) == g_seenUnmatched.end()) {
+        g_seenUnmatched[esc] = 1;
+        fprintf(g_unmatchedLog, "%s\n", esc.c_str());
+        fflush(g_unmatchedLog);
+    }
+    LogTextOnce("[MISS] \"" + esc + "\"");
+}
+
+// ---------------------------------------------------------------- GDI text bitmap cache
+static HDC g_memDC = NULL;
+static HFONT g_hudFonts[40] = {0};      // Malgun Gothic Bold (16-bit HUD)
+static HFONT g_briefFonts[3][40] = {{0}}; // [1]=Dotum normal, [2]=Dotum bold (8-bit briefing)
+
+static HFONT GetHudFont(int px) {
+    if (px < 8) px = 8;
+    if (px > 36) px = 36;
+    if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
+    if (!g_memDC) return NULL;
+    if (!g_hudFonts[px]) {
+        g_hudFonts[px] = CreateFontW(
+            -px, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+            HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Malgun Gothic");
+    }
+    return g_hudFonts[px];
+}
+
+static HFONT GetBriefFont(int mode, int px) {
+    if (mode != 1 && mode != 2) mode = 2;
+    if (px < 9) px = 9;
+    if (px > 36) px = 36;
+    if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
+    if (!g_memDC) return NULL;
+    if (!g_briefFonts[mode][px]) {
+        int weight = (mode == 2) ? FW_BOLD : FW_NORMAL;
+        g_briefFonts[mode][px] = CreateFontW(
+            -px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+            HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Dotum");
+    }
+    return g_briefFonts[mode][px];
+}
+
+struct TextBitmap { int w; int h; int textW; std::vector<uint8_t> mask; };
+static std::unordered_map<std::string, TextBitmap> g_bmpCache;
+
+// fontKind: 0 = Malgun Gothic (HUD), 1 = Dotum normal, 2 = Dotum bold (briefing)
+static const TextBitmap* GetTextBitmap(const std::wstring& ws, int px, int fontKind) {
+    if (ws.empty() || px < 8 || px > 36) return NULL;
+    char pre[32];
+    sprintf_s(pre, sizeof(pre), "%d:%d|", fontKind, px);
+    std::string key(pre);
+    key += WideToUtf8Str(ws);
+    auto it = g_bmpCache.find(key);
+    if (it != g_bmpCache.end()) return &it->second;
+    if (g_bmpCache.size() > 1500) g_bmpCache.clear();
+    if (!g_memDC) g_memDC = CreateCompatibleDC(NULL);
+    if (!g_memDC) return NULL;
+    HFONT hf = (fontKind == 0) ? GetHudFont(px) : GetBriefFont(fontKind, px);
+    if (!hf) return NULL;
+    HGDIOBJ oldF = SelectObject(g_memDC, hf);
+    SIZE sz = {0, 0};
+    GetTextExtentPoint32W(g_memDC, ws.c_str(), (int)ws.size(), &sz);
+    int bmpW = sz.cx + 4, bmpH = sz.cy + 4;
+    if (sz.cx <= 0 || bmpW <= 4 || bmpH <= 4 || bmpW > 800 || bmpH > 96) {
+        SelectObject(g_memDC, oldF);
+        return NULL;
+    }
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = bmpW;
+    bmi.bmiHeader.biHeight = -bmpH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    uint32_t* pixels = NULL;
+    HBITMAP hbm = CreateDIBSection(g_memDC, &bmi, DIB_RGB_COLORS, (void**)&pixels, NULL, 0);
+    if (!hbm || !pixels) {
+        SelectObject(g_memDC, oldF);
+        if (hbm) DeleteObject(hbm);
+        return NULL;
+    }
+    HGDIOBJ oldB = SelectObject(g_memDC, hbm);
+    memset(pixels, 0, (size_t)bmpW * (size_t)bmpH * 4);
+    SetBkMode(g_memDC, TRANSPARENT);
+    SetTextColor(g_memDC, RGB(255, 255, 255));
+    TextOutW(g_memDC, 0, 0, ws.c_str(), (int)ws.size());
+    GdiFlush();
+    TextBitmap tb;
+    tb.w = bmpW; tb.h = bmpH; tb.textW = sz.cx;
+    tb.mask.resize((size_t)bmpW * (size_t)bmpH);
+    for (int y = 0; y < bmpH; ++y) {
+        uint32_t* row = pixels + (size_t)y * bmpW;
+        for (int x = 0; x < bmpW; ++x)
+            tb.mask[(size_t)y * bmpW + x] = ((row[x] & 0xFF) >= 0x66) ? 1 : 0;
+    }
+    SelectObject(g_memDC, oldB);
+    SelectObject(g_memDC, oldF);
+    DeleteObject(hbm);
+    auto ins = g_bmpCache.emplace(key, std::move(tb));
+    return &ins.first->second;
+}
+
+static bool IsRangeWritable(const void* p, size_t len) {
+    const uint8_t* cur = (const uint8_t*)p;
+    const uint8_t* end = cur + len;
+    if (!cur || len == 0) return false;
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(cur, &mbi, sizeof(mbi))) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+        DWORD prot = mbi.Protect & 0xFF;
+        if (!(prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
+              prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY)) return false;
+        const uint8_t* next = (const uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= cur) return false;
+        cur = next;
     }
     return true;
 }
-static void EscapeStr(const char* s, char* out, size_t outSz) {
-    size_t o = 0;
-    if (!s) { if (outSz) out[0] = 0; return; }
-    for (size_t i = 0; s[i] && o + 5 < outSz; ++i) {
-        unsigned char c = (unsigned char)s[i];
-        if (c >= 0x20 && c < 0x7F) { out[o++] = (char)c; }
-        else { char b[8]; sprintf_s(b, "\\x%02X", c); for (int k = 0; b[k] && o + 2 < outSz; ++k) out[o++] = b[k]; }
+
+// ---------------------------------------------------------------- 8-bit menu / briefing renderer
+static int g_last8Width = 0;
+
+static bool Draw8bitKorean(const std::wstring& ko, int x, int y, uint8_t color, int bmode, int bpx) {
+    g_last8Width = 0;
+    const TextBitmap* bmp = GetTextBitmap(ko, bpx, bmode);
+    if (!bmp) return false;
+    uint8_t* surface = *(uint8_t**)(uintptr_t)XW_ADDR_8B_SURFACE;
+    uint32_t pitch = *(uint32_t*)(uintptr_t)XW_ADDR_8B_PITCH;
+    if (!surface || (uintptr_t)surface < 0x10000u) return false;
+    if (pitch < 320 || pitch > 1024) return false;
+    const int SCR_H = 480;
+    if (!IsRangeWritable(surface, (size_t)pitch * SCR_H)) return false;
+
+    int clipL = 0, clipT = 0, clipR = (int)pitch, clipB = SCR_H;
+    int cl = (int)*(uint16_t*)(uintptr_t)XW_ADDR_CLIP_LEFT;
+    int ct = (int)*(uint16_t*)(uintptr_t)XW_ADDR_CLIP_TOP;
+    int cw = (int)*(uint16_t*)(uintptr_t)XW_ADDR_CLIP_WIDTH;
+    int ch = (int)*(uint16_t*)(uintptr_t)XW_ADDR_CLIP_HEIGHT;
+    if (cw > 0 && ch > 0 && cl >= 0 && ct >= 0 && cl + cw <= (int)pitch && ct + ch <= SCR_H) {
+        clipL = cl; clipT = ct; clipR = cl + cw; clipB = ct + ch;
     }
-    out[o] = 0;
+
+    for (int by = 0; by < bmp->h; ++by) {
+        int dy = y + by;
+        if (dy < clipT || dy >= clipB) continue;
+        uint8_t* dstRow = surface + (size_t)dy * pitch;
+        const uint8_t* mrow = &bmp->mask[(size_t)by * bmp->w];
+        for (int bx = 0; bx < bmp->w; ++bx) {
+            if (!mrow[bx]) continue;
+            int dx = x + bx;
+            if (dx < clipL || dx >= clipR) continue;
+            dstRow[dx] = color;
+        }
+    }
+    g_last8Width = bmp->textW;
+    return true;
 }
-static bool TryStr(uint32_t p, char* out, size_t outSz) {
-    out[0] = 0;
-    if (p < 0x10000u) return false;
-    if (IsBadStringPtrA((LPCSTR)(uintptr_t)p, 512)) return false;
-    EscapeStr((const char*)(uintptr_t)p, out, outSz);
-    return out[0] != 0;
+
+static bool StartsWithKey(const char* s, const std::string& key) {
+    if (!s || key.empty()) return false;
+    while (*s && (unsigned char)*s <= ' ') ++s;
+    size_t n = strlen(s);
+    if (n < key.size()) return false;
+    return memcmp(s, key.c_str(), key.size()) == 0;
+}
+
+// Remembers the last 8-bit Korean replacement so typewriter continuations
+// ("X-W Red 1 (Y" after "X-W Red 1") become Korean prefix + English remainder.
+struct Active8State { bool active; std::string enKey; std::wstring ko; int x; int y; int w; };
+static Active8State g_active8 = { false, "", L"", 0, 0, 0 };
+
+static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+    if (!g_origGlyphBlit) return;
+    const char* s = (const char*)(uintptr_t)a2;
+    if (!g_dict.empty() && s && (uintptr_t)s >= 0x10000u && !IsBadStringPtrA(s, 1) && *s) {
+        int x = (int)(int16_t)(a3 & 0xFFFFu);
+        int y = (int)(int16_t)(a4 & 0xFFFFu);
+        uint8_t col = (uint8_t)(a5 & 0xFFu);
+        int rawH = 12;
+        if ((uintptr_t)a1 >= 0x10000u && !IsBadReadPtr((const void*)(uintptr_t)a1, 0x1Au)) {
+            int16_t h = *(int16_t*)(uintptr_t)(a1 + 0x0Eu);
+            if (h >= 6 && h <= 40) rawH = (int)h;
+        }
+        int fontH = rawH;
+        if (fontH < 8) fontH = 8;
+        if (fontH > 22) fontH = 22;
+        int basePx = (int)(fontH * 0.92 + 0.5);
+        if (basePx < 10) basePx = 10;
+        int bmode, bpx;
+        if (basePx > 12) { bmode = 1; bpx = basePx; if (bpx > 36) bpx = 36; }
+        else { bmode = 2; bpx = basePx; if (bpx < 10) bpx = 10; if (bpx > 12) bpx = 12; }
+
+        std::string key;
+        const std::wstring* ko = LookupDict8(s, &key);
+        if (ko) {
+            if (Draw8bitKorean(*ko, x, y, col, bmode, bpx)) {
+                g_active8.active = true;
+                g_active8.enKey = key;
+                g_active8.ko = *ko;
+                g_active8.x = x;
+                g_active8.y = y;
+                g_active8.w = g_last8Width;
+                std::string esc; EscapeForLogStr(s, &esc);
+                char pre[160];
+                sprintf_s(pre, sizeof(pre), "[HIT8] x=%d y=%d col=%u h=%d px=%d \"", x, y, (unsigned)col, rawH, bpx);
+                LogTextOnce(std::string(pre) + esc + "\" -> \"" + WideToUtf8Str(*ko) + "\"");
+                return;
+            }
+        } else {
+            if (g_active8.active && g_active8.x == x && g_active8.y == y && StartsWithKey(s, g_active8.enKey)) {
+                const char* p = s;
+                while (*p && (unsigned char)*p <= ' ') ++p;
+                const char* rem = p + g_active8.enKey.size();
+                if (*rem && Draw8bitKorean(g_active8.ko, x, y, col, bmode, bpx)) {
+                    uint32_t newA3 = (a3 & 0xFFFF0000u) | ((uint32_t)((x + g_last8Width) & 0xFFFF));
+                    g_origGlyphBlit(a1, (uint32_t)(uintptr_t)rem, newA3, a4, a5, a6, a7);
+                    return;
+                }
+            }
+            if (g_active8.active && (g_active8.x != x || g_active8.y != y || !StartsWithKey(s, g_active8.enKey)))
+                g_active8.active = false;
+            LogUnmatchedStr(s);
+        }
+    }
+    g_origGlyphBlit(a1, a2, a3, a4, a5, a6, a7);
+}
+
+// ---------------------------------------------------------------- 16-bit HUD renderer (0x40BB90)
+static int FlightDrawPx(int rawH) {
+    int drawPx = (rawH >= 16) ? (rawH * 72 / 100) : rawH;
+    if (drawPx < 9) drawPx = 9;
+    if (drawPx > 22) drawPx = 22;
+    return drawPx;
+}
+
+static bool g_hudGeomLogged = false;
+
+static bool Draw16bitKorean(const std::wstring& ko) {
+    uint8_t* fbBase = *(uint8_t**)(uintptr_t)XW_ADDR_FRAMEBUF;
+    if (!fbBase || (uintptr_t)fbBase < 0x10000u) return false;
+    int16_t curX = *(int16_t*)(uintptr_t)XW_ADDR_CURSOR_X;
+    int16_t curY = *(int16_t*)(uintptr_t)XW_ADDR_CURSOR_Y;
+    uint8_t colorIdx = *(uint8_t*)(uintptr_t)XW_ADDR_TEXT_COLOR;
+    uint16_t px = ((uint16_t*)(uintptr_t)XW_ADDR_PALETTE16)[colorIdx];
+    int left   = (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_LEFT;
+    int right  = (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_RIGHT;
+    int top    = (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_TOP;
+    int bottom = (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_BOTTOM;
+    if (right <= left || bottom <= top || right > 640 || bottom > 480) return false;
+    if (curX < -320 || curX > 700 || curY < -64 || curY > 520) return false;
+    int rawH = *(uint8_t*)(uintptr_t)XW_ADDR_LINE_HEIGHT;
+    if (rawH < 6 || rawH > 24) rawH = 9;
+    int drawPx = FlightDrawPx(rawH);
+    const TextBitmap* bmp = GetTextBitmap(ko, drawPx, 0);
+    if (!bmp) return false;
+    if (!IsRangeWritable(fbBase, (size_t)640 * 480 * 2)) return false;
+    uint32_t* lines = (uint32_t*)(uintptr_t)XW_ADDR_LINES16;
+    const uint32_t maxOff = 640u * 480u * 2u - 640u * 2u;
+    if (!g_hudGeomLogged) {
+        g_hudGeomLogged = true;
+        LogMsg("[HUDGEOM] fb=%p line0=%u line1=%u line100=%u line479=%u\n",
+               fbBase, lines[0], lines[1], lines[100], lines[479]);
+    }
+    for (int by = 0; by < bmp->h; ++by) {
+        int dy = (int)curY + by;
+        if (dy < top || dy >= bottom || dy < 0 || dy >= 480) continue;
+        uint32_t off = lines[dy];
+        if (off > maxOff) continue;
+        uint16_t* row = (uint16_t*)(fbBase + off);
+        const uint8_t* mrow = &bmp->mask[(size_t)by * bmp->w];
+        for (int bx = 0; bx < bmp->w; ++bx) {
+            if (!mrow[bx]) continue;
+            int dx = (int)curX + bx;
+            if (dx < left || dx >= right || dx < 0 || dx >= 640) continue;
+            row[dx] = px;
+        }
+    }
+    *(int16_t*)(uintptr_t)XW_ADDR_CURSOR_X = (int16_t)(curX + bmp->textW);
+    static int g_rlogs = 0;
+    if (g_rlogs < 20) {
+        ++g_rlogs;
+        LogMsg("[HUDKO] x=%d y=%d rawH=%d px=%d w=%d col=%u bnd=%d,%d,%d,%d\n",
+               (int)curX, (int)curY, rawH, drawPx, bmp->textW, (unsigned)colorIdx, left, right, top, bottom);
+    }
+    return true;
 }
 
 static void __cdecl Hooked_DrawColoredString(const char* s) {
-    if (g_textLog && g_textLineCount < 6000 && s && !IsBadStringPtrA(s, 512)) {
-        char esc[600]; EscapeStr(s, esc, sizeof(esc));
-        char key[700]; sprintf_s(key, sizeof(key), "D|%s|%d|%d", esc, (int)*(short*)(uintptr_t)XW_ADDR_CURSOR_X, (int)*(short*)(uintptr_t)XW_ADDR_CURSOR_Y);
-        if (!SeenBefore(Fnv1a(key))) {
-            ++g_textLineCount;
-            fprintf(g_textLog, "[DRAW] x=%d y=%d col=%u shd=%u font=%08X stride=%u lh=%u bnd=%d,%d,%d,%d mode=%08X fb=%08X s=\"%s\"\n",
-                (int)*(short*)(uintptr_t)XW_ADDR_CURSOR_X, (int)*(short*)(uintptr_t)XW_ADDR_CURSOR_Y,
-                (unsigned)*(uint8_t*)(uintptr_t)XW_ADDR_TEXT_COLOR, (unsigned)*(uint8_t*)(uintptr_t)XW_ADDR_SHADOW_COLOR,
-                (unsigned)*(uint32_t*)(uintptr_t)XW_ADDR_FONT_DATA, (unsigned)*(uint16_t*)(uintptr_t)XW_ADDR_FONT_STRIDE,
-                (unsigned)*(uint8_t*)(uintptr_t)XW_ADDR_LINE_HEIGHT,
-                (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_LEFT, (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_RIGHT,
-                (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_TOP, (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_BOTTOM,
-                (unsigned)*(uint32_t*)(uintptr_t)XW_ADDR_MODE, (unsigned)*(uint32_t*)(uintptr_t)XW_ADDR_FRAMEBUF, esc);
-            fflush(g_textLog);
+    if (!g_origDrawColoredString) return;
+    if (s && *s && !g_dict.empty() && !IsBadStringPtrA(s, 1)) {
+        uint32_t mode = *(uint32_t*)(uintptr_t)XW_ADDR_MODE;
+        uint32_t dcfn = *(uint32_t*)(uintptr_t)XW_ADDR_DRAWCHAR_SLOT;
+        if ((mode == 0x111u || mode == 0x1FFu) && dcfn == 0x00420450u) {
+            std::string key;
+            const std::wstring* ko = LookupFlightDict(s, &key);
+            if (ko) {
+                if (Draw16bitKorean(*ko)) {
+                    std::string esc; EscapeForLogStr(s, &esc);
+                    LogTextOnce("[HIT16] \"" + esc + "\" -> \"" + WideToUtf8Str(*ko) + "\"");
+                    return;
+                }
+            } else {
+                LogUnmatchedStr(s);
+            }
         }
     }
     g_origDrawColoredString(s);
 }
 
 static short __cdecl Hooked_MeasureColoredString(const char* s) {
-    short w = g_origMeasureColored(s);
-    if (g_textLog && g_textLineCount < 12000 && s && !IsBadStringPtrA(s, 512)) {
-        char esc[600]; EscapeStr(s, esc, sizeof(esc));
-        char key[640]; sprintf_s(key, sizeof(key), "M|%s", esc);
-        if (!SeenBefore(Fnv1a(key))) {
-            ++g_textLineCount;
-            fprintf(g_textLog, "[MEAS] w=%d font=%08X stride=%u s=\"%s\"\n",
-                (int)w, (unsigned)*(uint32_t*)(uintptr_t)XW_ADDR_FONT_DATA, (unsigned)*(uint16_t*)(uintptr_t)XW_ADDR_FONT_STRIDE, esc);
-            fflush(g_textLog);
+    if (s && *s && !g_dict.empty() && !IsBadStringPtrA(s, 1)) {
+        uint32_t mode = *(uint32_t*)(uintptr_t)XW_ADDR_MODE;
+        uint32_t dcfn = *(uint32_t*)(uintptr_t)XW_ADDR_DRAWCHAR_SLOT;
+        if ((mode == 0x111u || mode == 0x1FFu) && dcfn == 0x00420450u) {
+            const std::wstring* ko = LookupFlightDict(s, NULL);
+            if (ko) {
+                int rawH = *(uint8_t*)(uintptr_t)XW_ADDR_LINE_HEIGHT;
+                if (rawH < 6 || rawH > 24) rawH = 9;
+                int drawPx = FlightDrawPx(rawH);
+                const TextBitmap* bmp = GetTextBitmap(*ko, drawPx, 0);
+                if (bmp) return (short)bmp->textW;
+            }
         }
     }
-    return w;
+    return g_origMeasureColored(s);
 }
 
-static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
-    if (g_textLog && g_textLineCount < 20000) {
-        char c1[220], c2[220], c3[220], c4[220], c5[220], c6[220], c7[220];
-        TryStr(a1, c1, sizeof(c1)); TryStr(a2, c2, sizeof(c2)); TryStr(a3, c3, sizeof(c3));
-        TryStr(a4, c4, sizeof(c4)); TryStr(a5, c5, sizeof(c5)); TryStr(a6, c6, sizeof(c6)); TryStr(a7, c7, sizeof(c7));
-        char key[1400];
-        sprintf_s(key, sizeof(key), "B|%08X|%08X|%08X|%08X|%08X|%s|%s|%s|%s|%s|%s|%s",
-            a1, a2, a3, a4, a5, c1, c2, c3, c4, c5, c6, c7);
-        if (!SeenBefore(Fnv1a(key))) {
-            ++g_textLineCount;
-            fprintf(g_textLog, "[BLIT] a1=%08X a2=%08X a3=%08X a4=%08X a5=%08X a6=%08X a7=%08X | str1=\"%s\" str2=\"%s\" str3=\"%s\" str4=\"%s\" str5=\"%s\" str6=\"%s\" str7=\"%s\"\n",
-                a1, a2, a3, a4, a5, a6, a7, c1, c2, c3, c4, c5, c6, c7);
-            fflush(g_textLog);
-        }
-    }
-    g_origGlyphBlit(a1, a2, a3, a4, a5, a6, a7);
-}
-
+// ---------------------------------------------------------------- hook installation
 static bool InstallJmpHook(uint32_t va, const uint8_t* expect, int expectLen, void* hookFn, uint8_t* tramp, void** origOut, const char* tag) {
     uint8_t* target = (uint8_t*)(uintptr_t)va;
     if (memcmp(target, expect, (size_t)expectLen) != 0) {
-        LogMsg("[TX] [ERR] prologue mismatch at 0x%08X (%s) - skipped\n", va, tag);
+        LogMsg("[KO] [ERR] prologue mismatch at 0x%08X (%s) - skipped\n", va, tag);
         return false;
     }
     DWORD oldProt = 0;
     if (!VirtualProtect(tramp, 32, PAGE_EXECUTE_READWRITE, &oldProt)) {
-        LogMsg("[TX] [ERR] VirtualProtect tramp failed (%s)\n", tag);
+        LogMsg("[KO] [ERR] VirtualProtect tramp failed (%s)\n", tag);
         return false;
     }
     memcpy(tramp, target, (size_t)expectLen);
@@ -860,7 +1275,7 @@ static bool InstallJmpHook(uint32_t va, const uint8_t* expect, int expectLen, vo
     *origOut = (void*)tramp;
 
     if (!VirtualProtect(target, (SIZE_T)expectLen, PAGE_EXECUTE_READWRITE, &oldProt)) {
-        LogMsg("[TX] [ERR] VirtualProtect target failed (%s)\n", tag);
+        LogMsg("[KO] [ERR] VirtualProtect target failed (%s)\n", tag);
         return false;
     }
     target[0] = 0xE9;
@@ -869,7 +1284,7 @@ static bool InstallJmpHook(uint32_t va, const uint8_t* expect, int expectLen, vo
     for (int i = 5; i < expectLen; ++i) target[i] = 0x90;
     VirtualProtect(target, (SIZE_T)expectLen, oldProt, &oldProt);
     FlushInstructionCache(GetCurrentProcess(), target, (SIZE_T)expectLen);
-    LogMsg("[TX] installed %s hook at 0x%08X (stole %d bytes)\n", tag, va, expectLen);
+    LogMsg("[KO] installed %s hook at 0x%08X (stole %d bytes)\n", tag, va, expectLen);
     return true;
 }
 
@@ -888,29 +1303,17 @@ static DWORD WINAPI TextHookThread(LPVOID) {
         Sleep(50);
     }
     if (!ready) {
-        LogMsg("[TX] timeout waiting for decrypted code - text hooks NOT installed\n");
+        LogMsg("[KO] timeout waiting for decrypted code - Korean hooks NOT installed\n");
         return 0;
     }
     fopen_s(&g_textLog, "xwing_text_log.txt", "w");
-    LogMsg("[TX] decrypted code detected; installing text logging hooks\n");
-    LogMsg("[TX] bytes: DrawColored=%02X %02X %02X %02X %02X %02X %02X  Measure=%02X %02X %02X %02X %02X %02X %02X %02X %02X  Blit=%02X %02X %02X %02X %02X %02X %02X %02X\n",
-        ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[0], ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[1],
-        ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[2], ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[3],
-        ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[4], ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[5],
-        ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[6],
-        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[0], ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[1],
-        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[2], ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[3],
-        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[4], ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[5],
-        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[6], ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[7],
-        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[8],
-        ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[0], ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[1],
-        ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[2], ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[3],
-        ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[4], ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[5],
-        ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[6], ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[7]);
+    fopen_s(&g_unmatchedLog, "xwing_unmatched_drawstring.txt", "w");
+    LoadDictionary();
+    LogMsg("[KO] decrypted code detected; installing Korean hooks (dict=%d)\n", g_dictCount);
     InstallJmpHook(XW_ADDR_DRAW_COLORED_STRING, kDrawExp, 7, (void*)Hooked_DrawColoredString, g_trampDrawColored, (void**)&g_origDrawColoredString, "DrawColoredString");
     InstallJmpHook(XW_ADDR_MEASURE_COLORED, kMeasExp, 9, (void*)Hooked_MeasureColoredString, g_trampMeasureColored, (void**)&g_origMeasureColored, "MeasureColoredString");
     InstallJmpHook(XW_ADDR_GLYPH_BLIT, kBlitExp, 8, (void*)Hooked_GlyphBlit, g_trampGlyphBlit, (void**)&g_origGlyphBlit, "GlyphBlit");
-    LogMsg("[TX] text hook install finished\n");
+    LogMsg("[KO] Korean hook install finished\n");
     return 0;
 }
 
@@ -928,16 +1331,15 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing joystick probe bridge v8 (v6 joy bridge + v7 dump + text logging hooks) ===\n");
+        LogMsg("=== X-Wing Korean patch v9 (joy bridge v6 + 16b HUD + 8b menu/briefing) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
         LoadSystemDSound();
         CreateThread(NULL, 0, JoyHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, MsgBoxHookThread, NULL, 0, NULL);
-        CreateThread(NULL, 0, MemDumpThread, NULL, 0, NULL);
         CreateThread(NULL, 0, TextHookThread, NULL, 0, NULL);
-        LogMsg("[DUMP] memory dump thread started (waits for game window)\n");
+        LogMsg("[KO] Korean text hook thread started\n");
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_log) { fclose(g_log); g_log = NULL; }
     }
