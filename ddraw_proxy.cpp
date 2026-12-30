@@ -751,6 +751,24 @@ static DWORD WINAPI MemDumpThread(LPVOID) {
 // Safety: only dictionary hits whose value contains Hangul are drawn; every other string, abnormal
 // surface/coordinate/bounds, or failure to draw falls straight through to the original function.
 
+#define XW_ADDR_DRAW_COLORED_STRING 0x0040BB90u
+#define XW_ADDR_MEASURE_COLORED     0x00423960u
+#define XW_ADDR_GLYPH_BLIT          0x004770A0u
+
+#define XW_ADDR_CURSOR_X      0x00637354u  // short
+#define XW_ADDR_CURSOR_Y      0x0063734Eu  // short
+#define XW_ADDR_TEXT_COLOR    0x0062B4F4u  // byte
+#define XW_ADDR_SHADOW_COLOR  0x0063734Cu  // byte
+#define XW_ADDR_FONT_DATA     0x0062BA94u  // dword*
+#define XW_ADDR_FONT_STRIDE   0x0062BB12u  // word
+#define XW_ADDR_LINE_HEIGHT   0x0062AFF3u  // byte
+#define XW_ADDR_BOUND_LEFT    0x0062AFF6u  // word
+#define XW_ADDR_BOUND_RIGHT   0x0062BB10u  // word
+#define XW_ADDR_BOUND_TOP     0x0063736Au  // word
+#define XW_ADDR_BOUND_BOTTOM  0x00637348u  // word
+#define XW_ADDR_FRAMEBUF      0x004C9BFCu  // dword (active 16-bit framebuffer pointer)
+#define XW_ADDR_MODE          0x004CF0B8u  // dword (mode code; 0x111 = 16-bit)
+
 #define XW_ADDR_PALETTE16     0x0062D160u
 #define XW_ADDR_LINES16       0x006380C0u
 #define XW_ADDR_8B_SURFACE    0x005BECB8u
