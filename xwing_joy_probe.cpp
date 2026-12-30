@@ -710,6 +710,210 @@ static DWORD WINAPI MemDumpThread(LPVOID) {
     return 0;
 }
 
+
+// ================= v8: text output logging hooks (logging-only) =================
+// Addresses come from the v7 SteamStub-decrypted dump (see XWING95_HOOK_MAP.md).
+//   0x0040BB90 DrawColoredString(const char* s)  - twin of TIE95 0x0041D680 flight DrawText
+//               prologue: 56 8B 74 24 08 8A 06 (7 bytes)
+//   0x00423960 MeasureColoredString(const char* s) -> short - twin of TIE95 0x004894B0
+//               prologue: A0 E0 BA 62 00 8B 54 24 04 (9 bytes)
+//   0x004770A0 glyph blitter (7 cdecl args) - 83 EC 30 0F BF 4C 24 40 (8 bytes)
+// Every hook is installed only when the prologue bytes match the dump exactly and always
+// calls the original function, so rendering is unchanged. Log: xwing_text_log.txt
+#define XW_ADDR_DRAW_COLORED_STRING 0x0040BB90u
+#define XW_ADDR_MEASURE_COLORED     0x00423960u
+#define XW_ADDR_GLYPH_BLIT          0x004770A0u
+
+#define XW_ADDR_CURSOR_X      0x00637354u  // short
+#define XW_ADDR_CURSOR_Y      0x0063734Eu  // short
+#define XW_ADDR_TEXT_COLOR    0x0062B4F4u  // byte
+#define XW_ADDR_SHADOW_COLOR  0x0063734Cu  // byte
+#define XW_ADDR_FONT_DATA     0x0062BA94u  // dword*
+#define XW_ADDR_FONT_STRIDE   0x0062BB12u  // word
+#define XW_ADDR_LINE_HEIGHT   0x0062AFF3u  // byte
+#define XW_ADDR_BOUND_LEFT    0x0062AFF6u  // word
+#define XW_ADDR_BOUND_RIGHT   0x0062BB10u  // word
+#define XW_ADDR_BOUND_TOP     0x0063736Au  // word
+#define XW_ADDR_BOUND_BOTTOM  0x00637348u  // word
+#define XW_ADDR_FRAMEBUF      0x004C9BFCu  // dword (active framebuffer pointer)
+#define XW_ADDR_MODE          0x004CF0B8u  // dword (mode code; 0x13 = 8-bit VGA path)
+
+typedef void  (__cdecl *DrawColoredStringFn)(const char* s);
+typedef short (__cdecl *MeasureColoredStringFn)(const char* s);
+typedef void  (__cdecl *GlyphBlitFn)(uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7);
+
+static DrawColoredStringFn g_origDrawColoredString = NULL;
+static MeasureColoredStringFn g_origMeasureColored = NULL;
+static GlyphBlitFn g_origGlyphBlit = NULL;
+static uint8_t g_trampDrawColored[32];
+static uint8_t g_trampMeasureColored[32];
+static uint8_t g_trampGlyphBlit[32];
+
+static FILE* g_textLog = NULL;
+static int g_textLineCount = 0;
+static uint32_t g_seenHash[16384];
+static int g_seenUsed = 0;
+
+static uint32_t Fnv1a(const char* s) {
+    uint32_t h = 2166136261u;
+    while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; }
+    return h ? h : 1u;
+}
+// returns true if the hash was already present
+static bool SeenBefore(uint32_t h) {
+    if (g_seenUsed == 0) { memset(g_seenHash, 0, sizeof(g_seenHash)); }
+    if (g_seenUsed >= 16000) return true;
+    uint32_t idx = h & 16383u;
+    for (int k = 0; k < 64; ++k) {
+        uint32_t cur = g_seenHash[(idx + k) & 16383u];
+        if (cur == 0) { g_seenHash[(idx + k) & 16383u] = h; ++g_seenUsed; return false; }
+        if (cur == h) return true;
+    }
+    return true;
+}
+static void EscapeStr(const char* s, char* out, size_t outSz) {
+    size_t o = 0;
+    if (!s) { if (outSz) out[0] = 0; return; }
+    for (size_t i = 0; s[i] && o + 5 < outSz; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x20 && c < 0x7F) { out[o++] = (char)c; }
+        else { char b[8]; sprintf_s(b, "\\x%02X", c); for (int k = 0; b[k] && o + 2 < outSz; ++k) out[o++] = b[k]; }
+    }
+    out[o] = 0;
+}
+static bool TryStr(uint32_t p, char* out, size_t outSz) {
+    out[0] = 0;
+    if (p < 0x10000u) return false;
+    if (IsBadStringPtrA((LPCSTR)(uintptr_t)p, 512)) return false;
+    EscapeStr((const char*)(uintptr_t)p, out, outSz);
+    return out[0] != 0;
+}
+
+static void __cdecl Hooked_DrawColoredString(const char* s) {
+    if (g_textLog && g_textLineCount < 6000 && s && !IsBadStringPtrA(s, 512)) {
+        char esc[600]; EscapeStr(s, esc, sizeof(esc));
+        char key[700]; sprintf_s(key, sizeof(key), "D|%s|%d|%d", esc, (int)*(short*)(uintptr_t)XW_ADDR_CURSOR_X, (int)*(short*)(uintptr_t)XW_ADDR_CURSOR_Y);
+        if (!SeenBefore(Fnv1a(key))) {
+            ++g_textLineCount;
+            fprintf(g_textLog, "[DRAW] x=%d y=%d col=%u shd=%u font=%08X stride=%u lh=%u bnd=%d,%d,%d,%d mode=%08X fb=%08X s=\"%s\"\n",
+                (int)*(short*)(uintptr_t)XW_ADDR_CURSOR_X, (int)*(short*)(uintptr_t)XW_ADDR_CURSOR_Y,
+                (unsigned)*(uint8_t*)(uintptr_t)XW_ADDR_TEXT_COLOR, (unsigned)*(uint8_t*)(uintptr_t)XW_ADDR_SHADOW_COLOR,
+                (unsigned)*(uint32_t*)(uintptr_t)XW_ADDR_FONT_DATA, (unsigned)*(uint16_t*)(uintptr_t)XW_ADDR_FONT_STRIDE,
+                (unsigned)*(uint8_t*)(uintptr_t)XW_ADDR_LINE_HEIGHT,
+                (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_LEFT, (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_RIGHT,
+                (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_TOP, (int)*(uint16_t*)(uintptr_t)XW_ADDR_BOUND_BOTTOM,
+                (unsigned)*(uint32_t*)(uintptr_t)XW_ADDR_MODE, (unsigned)*(uint32_t*)(uintptr_t)XW_ADDR_FRAMEBUF, esc);
+            fflush(g_textLog);
+        }
+    }
+    g_origDrawColoredString(s);
+}
+
+static short __cdecl Hooked_MeasureColoredString(const char* s) {
+    short w = g_origMeasureColoredString(s);
+    if (g_textLog && g_textLineCount < 12000 && s && !IsBadStringPtrA(s, 512)) {
+        char esc[600]; EscapeStr(s, esc, sizeof(esc));
+        char key[640]; sprintf_s(key, sizeof(key), "M|%s", esc);
+        if (!SeenBefore(Fnv1a(key))) {
+            ++g_textLineCount;
+            fprintf(g_textLog, "[MEAS] w=%d font=%08X stride=%u s=\"%s\"\n",
+                (int)w, (unsigned)*(uint32_t*)(uintptr_t)XW_ADDR_FONT_DATA, (unsigned)*(uint16_t*)(uintptr_t)XW_ADDR_FONT_STRIDE, esc);
+            fflush(g_textLog);
+        }
+    }
+    return w;
+}
+
+static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
+    if (g_textLog && g_textLineCount < 20000) {
+        char c1[220], c2[220], c3[220], c4[220], c5[220], c6[220], c7[220];
+        TryStr(a1, c1, sizeof(c1)); TryStr(a2, c2, sizeof(c2)); TryStr(a3, c3, sizeof(c3));
+        TryStr(a4, c4, sizeof(c4)); TryStr(a5, c5, sizeof(c5)); TryStr(a6, c6, sizeof(c6)); TryStr(a7, c7, sizeof(c7));
+        char key[1400];
+        sprintf_s(key, sizeof(key), "B|%08X|%08X|%08X|%08X|%08X|%s|%s|%s|%s|%s|%s|%s",
+            a1, a2, a3, a4, a5, c1, c2, c3, c4, c5, c6, c7);
+        if (!SeenBefore(Fnv1a(key))) {
+            ++g_textLineCount;
+            fprintf(g_textLog, "[BLIT] a1=%08X a2=%08X a3=%08X a4=%08X a5=%08X a6=%08X a7=%08X | str1=\"%s\" str2=\"%s\" str3=\"%s\" str4=\"%s\" str5=\"%s\" str6=\"%s\" str7=\"%s\"\n",
+                a1, a2, a3, a4, a5, a6, a7, c1, c2, c3, c4, c5, c6, c7);
+            fflush(g_textLog);
+        }
+    }
+    g_origGlyphBlit(a1, a2, a3, a4, a5, a6, a7);
+}
+
+static bool InstallJmpHook(uint32_t va, const uint8_t* expect, int expectLen, void* hookFn, uint8_t* tramp, void** origOut, const char* tag) {
+    uint8_t* target = (uint8_t*)(uintptr_t)va;
+    if (memcmp(target, expect, (size_t)expectLen) != 0) {
+        LogMsg("[TX] [ERR] prologue mismatch at 0x%08X (%s) - skipped\n", va, tag);
+        return false;
+    }
+    DWORD oldProt = 0;
+    if (!VirtualProtect(tramp, 32, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        LogMsg("[TX] [ERR] VirtualProtect tramp failed (%s)\n", tag);
+        return false;
+    }
+    memcpy(tramp, target, (size_t)expectLen);
+    tramp[expectLen] = 0xE9;
+    int32_t backRel = (int32_t)((target + expectLen) - (tramp + expectLen + 5));
+    memcpy(tramp + expectLen + 1, &backRel, 4);
+    *origOut = (void*)tramp;
+
+    if (!VirtualProtect(target, (SIZE_T)expectLen, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        LogMsg("[TX] [ERR] VirtualProtect target failed (%s)\n", tag);
+        return false;
+    }
+    target[0] = 0xE9;
+    int32_t hookRel = (int32_t)((uint8_t*)hookFn - (target + 5));
+    memcpy(target + 1, &hookRel, 4);
+    for (int i = 5; i < expectLen; ++i) target[i] = 0x90;
+    VirtualProtect(target, (SIZE_T)expectLen, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, (SIZE_T)expectLen);
+    LogMsg("[TX] installed %s hook at 0x%08X (stole %d bytes)\n", tag, va, expectLen);
+    return true;
+}
+
+static DWORD WINAPI TextHookThread(LPVOID) {
+    static const uint8_t kDrawExp[7] = { 0x56, 0x8B, 0x74, 0x24, 0x08, 0x8A, 0x06 };
+    static const uint8_t kMeasExp[9] = { 0xA0, 0xE0, 0xBA, 0x62, 0x00, 0x8B, 0x54, 0x24, 0x04 };
+    static const uint8_t kBlitExp[8] = { 0x83, 0xEC, 0x30, 0x0F, 0xBF, 0x4C, 0x24, 0x40 };
+    bool ready = false;
+    for (int i = 0; i < 1200 && !ready; ++i) {
+        if (memcmp((void*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING, kDrawExp, 7) == 0 &&
+            memcmp((void*)(uintptr_t)XW_ADDR_MEASURE_COLORED, kMeasExp, 9) == 0 &&
+            memcmp((void*)(uintptr_t)XW_ADDR_GLYPH_BLIT, kBlitExp, 8) == 0) {
+            ready = true;
+            break;
+        }
+        Sleep(50);
+    }
+    if (!ready) {
+        LogMsg("[TX] timeout waiting for decrypted code - text hooks NOT installed\n");
+        return 0;
+    }
+    fopen_s(&g_textLog, "xwing_text_log.txt", "w");
+    LogMsg("[TX] decrypted code detected; installing text logging hooks\n");
+    LogMsg("[TX] bytes: DrawColored=%02X %02X %02X %02X %02X %02X %02X  Measure=%02X %02X %02X %02X %02X %02X %02X %02X %02X  Blit=%02X %02X %02X %02X %02X %02X %02X %02X\n",
+        ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[0], ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[1],
+        ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[2], ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[3],
+        ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[4], ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[5],
+        ((uint8_t*)(uintptr_t)XW_ADDR_DRAW_COLORED_STRING)[6],
+        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[0], ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[1],
+        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[2], ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[3],
+        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[4], ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[5],
+        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[6], ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[7],
+        ((uint8_t*)(uintptr_t)XW_ADDR_MEASURE_COLORED)[8],
+        ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[0], ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[1],
+        ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[2], ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[3],
+        ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[4], ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[5],
+        ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[6], ((uint8_t*)(uintptr_t)XW_ADDR_GLYPH_BLIT)[7]);
+    InstallJmpHook(XW_ADDR_DRAW_COLORED_STRING, kDrawExp, 7, (void*)Hooked_DrawColoredString, g_trampDrawColored, (void**)&g_origDrawColoredString, "DrawColoredString");
+    InstallJmpHook(XW_ADDR_MEASURE_COLORED, kMeasExp, 9, (void*)Hooked_MeasureColoredString, g_trampMeasureColored, (void**)&g_origMeasureColored, "MeasureColoredString");
+    InstallJmpHook(XW_ADDR_GLYPH_BLIT, kBlitExp, 8, (void*)Hooked_GlyphBlit, g_trampGlyphBlit, (void**)&g_origGlyphBlit, "GlyphBlit");
+    LogMsg("[TX] text hook install finished\n");
+    return 0;
+}
+
 extern "C" {
     __declspec(naked) void __stdcall Proxy_DirectSoundCreate() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundCreate } }
     __declspec(naked) void __stdcall Proxy_DirectSoundEnumerateA() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundEnumerateA } }
@@ -724,7 +928,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing joystick probe bridge v7 (v6 + SteamStub memory dump) ===\n");
+        LogMsg("=== X-Wing joystick probe bridge v8 (v6 joy bridge + v7 dump + text logging hooks) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
@@ -732,6 +936,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         CreateThread(NULL, 0, JoyHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, MsgBoxHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, MemDumpThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, TextHookThread, NULL, 0, NULL);
         LogMsg("[DUMP] memory dump thread started (waits for game window)\n");
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_log) { fclose(g_log); g_log = NULL; }
