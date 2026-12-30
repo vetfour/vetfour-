@@ -462,13 +462,42 @@ static DWORD WINAPI MsgBoxHookThread(LPVOID) {
 static volatile LONG g_dumpDone = 0;
 static uint8_t* g_diskPe = NULL;
 
+// user32 is resolved dynamically (the project links kernel32 only)
+typedef BOOL (WINAPI *EnumWindowsFn)(WNDENUMPROC, LPARAM);
+typedef DWORD (WINAPI *GetWindowThreadProcessIdFn)(HWND, LPDWORD);
+typedef BOOL (WINAPI *IsWindowVisibleFn)(HWND);
+typedef BOOL (WINAPI *GetWindowRectFn)(HWND, LPRECT);
+typedef int (WINAPI *GetClassNameAFn)(HWND, LPSTR, int);
+typedef int (WINAPI *GetWindowTextAFn)(HWND, LPSTR, int);
+static EnumWindowsFn g_pEnumWindows = NULL;
+static GetWindowThreadProcessIdFn g_pGetWindowThreadProcessId = NULL;
+static IsWindowVisibleFn g_pIsWindowVisible = NULL;
+static GetWindowRectFn g_pGetWindowRect = NULL;
+static GetClassNameAFn g_pGetClassNameA = NULL;
+static GetWindowTextAFn g_pGetWindowTextA = NULL;
+
+static bool EnsureUser32Fns() {
+    if (g_pEnumWindows) return true;
+    HMODULE h = GetModuleHandleA("user32.dll");
+    if (!h) h = LoadLibraryA("user32.dll");
+    if (!h) return false;
+    g_pEnumWindows = (EnumWindowsFn)GetProcAddress(h, "EnumWindows");
+    g_pGetWindowThreadProcessId = (GetWindowThreadProcessIdFn)GetProcAddress(h, "GetWindowThreadProcessId");
+    g_pIsWindowVisible = (IsWindowVisibleFn)GetProcAddress(h, "IsWindowVisible");
+    g_pGetWindowRect = (GetWindowRectFn)GetProcAddress(h, "GetWindowRect");
+    g_pGetClassNameA = (GetClassNameAFn)GetProcAddress(h, "GetClassNameA");
+    g_pGetWindowTextA = (GetWindowTextAFn)GetProcAddress(h, "GetWindowTextA");
+    return g_pEnumWindows && g_pGetWindowThreadProcessId && g_pIsWindowVisible && g_pGetWindowRect;
+}
+
 static BOOL CALLBACK DumpFindWndProc(HWND hwnd, LPARAM lp) {
     DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
+    if (!g_pGetWindowThreadProcessId || !g_pIsWindowVisible || !g_pGetWindowRect) return TRUE;
+    g_pGetWindowThreadProcessId(hwnd, &pid);
     if (pid != GetCurrentProcessId()) return TRUE;
-    if (!IsWindowVisible(hwnd)) return TRUE;
+    if (!g_pIsWindowVisible(hwnd)) return TRUE;
     RECT r; memset(&r, 0, sizeof(r));
-    if (!GetWindowRect(hwnd, &r)) return TRUE;
+    if (!g_pGetWindowRect(hwnd, &r)) return TRUE;
     if ((r.right - r.left) < 64 || (r.bottom - r.top) < 64) return TRUE;
     *(HWND*)lp = hwnd;
     return FALSE;
@@ -652,15 +681,17 @@ static void DumpNow(const char* reason) {
 }
 
 static DWORD WINAPI MemDumpThread(LPVOID) {
+    bool u32 = EnsureUser32Fns();
+    if (!u32) LogMsg("[DUMP] user32 functions not available; window detection disabled\n");
     DWORD t0 = GetTickCount();
     for (int i = 0; i < 1200; ++i) {
         HWND wnd = NULL;
-        EnumWindows(DumpFindWndProc, (LPARAM)&wnd);
+        if (u32) g_pEnumWindows(DumpFindWndProc, (LPARAM)&wnd);
         DWORD el = GetTickCount() - t0;
         if (wnd && el >= 4000) {
             char cls[128] = {0}, ttl[256] = {0};
-            GetClassNameA(wnd, cls, sizeof(cls));
-            GetWindowTextA(wnd, ttl, sizeof(ttl));
+            if (g_pGetClassNameA) g_pGetClassNameA(wnd, cls, sizeof(cls));
+            if (g_pGetWindowTextA) g_pGetWindowTextA(wnd, ttl, sizeof(ttl));
             LogMsg("[DUMP] game window found at %lu ms: hwnd=%p class='%s' title='%s'\n", (unsigned long)el, wnd, cls, ttl);
             Sleep(2000);
             char reason[256];
