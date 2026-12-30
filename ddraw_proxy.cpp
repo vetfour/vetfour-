@@ -810,7 +810,7 @@ static void __cdecl Hooked_DrawColoredString(const char* s) {
 }
 
 static short __cdecl Hooked_MeasureColoredString(const char* s) {
-    short w = g_origMeasureColoredString(s);
+    short w = g_origMeasureColored(s);
     if (g_textLog && g_textLineCount < 12000 && s && !IsBadStringPtrA(s, 512)) {
         char esc[600]; EscapeStr(s, esc, sizeof(esc));
         char key[640]; sprintf_s(key, sizeof(key), "M|%s", esc);
