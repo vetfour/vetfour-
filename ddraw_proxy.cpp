@@ -1,4 +1,10 @@
-// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v9 — dsound.dll proxy (x86)
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v10 — dsound.dll proxy (x86)
+// v10 = v9 + fixes for the three miss causes seen in the v9 log:
+//   * inline colour tags 0x01/0x02: clean lookup key (tags stripped, spaces collapsed) and
+//     Korean values are sanitised so no control byte ever reaches GDI TextOutW
+//   * LookupNumberTemplate: Page #/#, Page # of #, Mission #/#, X-Wing Mission #,
+//     Alive with # Tour of Duty points, ... has a best score of #, Flight Cadet *
+//   * dictionary grown from 3,280 to 3,360 lines (menu, pilot log, Dev's Sidestep pages 1-4)
 // v9 = v6 joystick bridge (unchanged) + Korean TTF rendering:
 //   * 16-bit HUD/status strings via DrawColoredString 0x40BB90 / MeasureColoredString 0x423960
 //   * 8-bit menu/briefing/options via glyph blitter 0x4770A0
@@ -744,6 +750,12 @@ static DWORD WINAPI MemDumpThread(LPVOID) {
 // 8-bit text clip rect (set by 0x46D690: arg1->left, arg2->top, arg3->width, arg4->height):
 //   left [0x4FC4E8], top [0x4FC4EC], width [0x4FC4F0], height [0x4FC4E4]  (default 0,0,640,480)
 //
+// v10 additions (still inside this same section):
+//   * NormalizeKey + LookupNumberTemplate are tried after the v9 exact/mode lookups, in both
+//     LookupFlightDict (16-bit) and LookupDict8 (8-bit).
+//   * GetTextBitmap runs SanitizeKo() on every Korean string before TextOutW, dropping any
+//     control character (0x01/0x02 colour tags etc.).
+//
 // 16-bit HUD surface: framebuffer [0x4C9BFC], per-scanline byte offsets u32[480] at 0x6380C0,
 //   16-bit palette u16[256] at 0x62D160. Only rendered when mode ([0x4CF0B8]) is 0x111 / 0x1FF
 //   and the DrawChar slot [0x62AFF8] is the 16-bit implementation 0x00420450.
@@ -856,8 +868,100 @@ static void LoadDictionary() {
     LogMsg("[KO] Loaded %d entries from xwing_korean_dict.tsv\n", count);
 }
 
+// ---------------------------------------------------------------- v10: clean key + number templates
+// Wrapped 8-bit briefing lines carry inline colour tags (0x02 ... 0x01) and sometimes double
+// spaces.  NormalizeKey builds the clean lookup key: 0xFE xx pairs and every control byte
+// (0x01/0x02 colour tags included) are dropped, runs of spaces collapse to one, ends trimmed.
+static bool NormalizeKey(const char* s, std::string* out) {
+    if (!s) return false;
+    std::string k; k.reserve(strlen(s));
+    bool lastSpace = true;
+    for (size_t i = 0; s[i]; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == 0xFE) { if (s[i + 1]) ++i; continue; }
+        if (c < 0x20 || c == 0x7F) continue;
+        if (c == ' ') { if (!lastSpace) { k.push_back(' '); lastSpace = true; } continue; }
+        k.push_back((char)c); lastSpace = false;
+    }
+    while (!k.empty() && k.back() == ' ') k.pop_back();
+    if (k.empty()) return false;
+    *out = k;
+    return true;
+}
+
+// Number templates (port of TIE95 v92 LookupNumberTemplate):
+//   '#' matches a non-empty run of digits (inserted in order into the Korean pattern),
+//   '*' matches any remaining text (used for the pilot rank line "Flight Cadet <name>").
+struct XWNumTemplate { const char* pat; const wchar_t* ko; };
+static const XWNumTemplate kNumTemplates[] = {
+    { "Page #/#",                         L"\uD398\uC774\uC9C0 #/#" },
+    { "Page # of #",                      L"# / # \uD398\uC774\uC9C0" },
+    { "Mission #/#",                      L"\uC784\uBB34 #/#" },
+    { "X-Wing Mission #",                 L"X-\uC719 \uBBF8\uC158 #" },
+    { "Y-Wing Mission #",                 L"Y-\uC719 \uBBF8\uC158 #" },
+    { "A-Wing Mission #",                 L"A-\uC719 \uBBF8\uC158 #" },
+    { "B-Wing Mission #",                 L"B-\uC719 \uBBF8\uC158 #" },
+    { "Alive with # Tour of Duty points", L"\uC0DD\uC874 \u00B7 \uBCF5\uBB34 \uC810\uC218 #\uC810" },
+    { "X-Wing has a best score of #",     L"X-\uC719 \uCD5C\uACE0 \uC810\uC218 #\uC810" },
+    { "Y-Wing has a best score of #",     L"Y-\uC719 \uCD5C\uACE0 \uC810\uC218 #\uC810" },
+    { "A-Wing has a best score of #",     L"A-\uC719 \uCD5C\uACE0 \uC810\uC218 #\uC810" },
+    { "B-Wing has a best score of #",     L"B-\uC719 \uCD5C\uACE0 \uC810\uC218 #\uC810" },
+    { "Flight Cadet *",                   L"\uBE44\uD589 \uC0DD\uB3C4 *" },
+};
+static std::wstring g_numTplKo;
+
+static bool MatchNumTemplate(const char* pat, const std::string& s, std::vector<std::string>* caps) {
+    caps->clear();
+    size_t i = 0, j = 0, n = strlen(pat);
+    while (i < n) {
+        char p = pat[i];
+        if (p == '#') {
+            size_t st = j;
+            while (j < s.size() && s[j] >= '0' && s[j] <= '9') ++j;
+            if (j == st) return false;
+            caps->push_back(s.substr(st, j - st));
+            ++i;
+        } else if (p == '*') {
+            caps->push_back(s.substr(j));
+            j = s.size();
+            ++i;
+        } else {
+            if (j >= s.size() || s[j] != p) return false;
+            ++j; ++i;
+        }
+    }
+    return j == s.size();
+}
+
+static const std::wstring* LookupNumberTemplate(const char* s, std::string* keyOut) {
+    if (!s || !*s) return NULL;
+    std::string t(s);
+    while (!t.empty() && (unsigned char)t.back() <= ' ') t.pop_back();
+    size_t lead = 0; while (lead < t.size() && (unsigned char)t[lead] <= ' ') ++lead;
+    if (lead) t.erase(0, lead);
+    if (t.empty() || t.size() > 120) return NULL;
+    for (size_t ti = 0; ti < sizeof(kNumTemplates) / sizeof(kNumTemplates[0]); ++ti) {
+        std::vector<std::string> caps;
+        if (!MatchNumTemplate(kNumTemplates[ti].pat, t, &caps)) continue;
+        std::wstring out;
+        size_t ci = 0;
+        for (const wchar_t* p = kNumTemplates[ti].ko; *p; ++p) {
+            if (*p == L'#' || *p == L'*') {
+                if (ci < caps.size()) out += Utf8ToWideStr(caps[ci++]);
+            } else {
+                out.push_back(*p);
+            }
+        }
+        if (out.empty() || !HasHangulW(out)) continue;
+        g_numTplKo = out;
+        if (keyOut) *keyOut = t;
+        return &g_numTplKo;
+    }
+    return NULL;
+}
+
 // 16-bit HUD lookup (port of TIE95 LookupFlightDict): exact, trailing punctuation,
-// then variants that drop 0xFE xx colour codes / normalise 0x01/0x02 tags to [ ].
+// then variants that drop 0xFE xx colour codes / normalise 0x01/0x02 tags to [ ] (v10: + clean key + number templates).
 static const std::wstring* LookupFlightDict(const char* s, std::string* keyOut) {
     if (!s || !*s || g_dict.empty()) return NULL;
     std::string raw(s);
@@ -887,10 +991,20 @@ static const std::wstring* LookupFlightDict(const char* s, std::string* keyOut) 
         auto jt = g_dict.find(k);
         if (jt != g_dict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = k; return &jt->second; }
     }
+    // v10: clean key (colour tags 0x01/0x02 dropped, spaces collapsed) + number templates
+    {
+        std::string nk;
+        if (NormalizeKey(s, &nk)) {
+            auto jt = g_dict.find(nk);
+            if (jt != g_dict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = nk; return &jt->second; }
+            if (const std::wstring* ko = LookupNumberTemplate(nk.c_str(), keyOut)) return ko;
+        }
+    }
     return NULL;
 }
 
-// 8-bit menu/briefing lookup: exact, then trimmed variants with 0x01/0x02 tags -> [ ] and stripped.
+// 8-bit menu/briefing lookup: exact, then trimmed variants with 0x01/0x02 tags -> [ ] and stripped,
+// then the clean key (tags dropped, spaces collapsed) and number templates (v10).
 static const std::wstring* LookupDict8(const char* s, std::string* keyOut) {
     if (!s || !*s || g_dict.empty()) return NULL;
     std::string raw(s);
@@ -909,6 +1023,15 @@ static const std::wstring* LookupDict8(const char* s, std::string* keyOut) {
         if (k.empty()) continue;
         auto jt = g_dict.find(k);
         if (jt != g_dict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = k; return &jt->second; }
+    }
+    // v10: clean key (colour tags 0x01/0x02 dropped, spaces collapsed) + number templates
+    {
+        std::string nk;
+        if (NormalizeKey(s, &nk)) {
+            auto jt = g_dict.find(nk);
+            if (jt != g_dict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = nk; return &jt->second; }
+            if (const std::wstring* ko = LookupNumberTemplate(nk.c_str(), keyOut)) return ko;
+        }
     }
     return NULL;
 }
@@ -990,8 +1113,20 @@ static HFONT GetBriefFont(int mode, int px) {
 struct TextBitmap { int w; int h; int textW; std::vector<uint8_t> mask; };
 static std::unordered_map<std::string, TextBitmap> g_bmpCache;
 
+// v10: never hand colour tags / control bytes (0x01, 0x02, 0xFE ...) to GDI TextOutW.
+static std::wstring SanitizeKo(const std::wstring& in) {
+    std::wstring o; o.reserve(in.size());
+    for (size_t i = 0; i < in.size(); ++i) {
+        wchar_t c = in[i];
+        if (c < 0x20 || c == 0x7F || c == 0xFEFF) continue;
+        o.push_back(c);
+    }
+    return o;
+}
+
 // fontKind: 0 = Malgun Gothic (HUD), 1 = Dotum normal, 2 = Dotum bold (briefing)
-static const TextBitmap* GetTextBitmap(const std::wstring& ws, int px, int fontKind) {
+static const TextBitmap* GetTextBitmap(const std::wstring& wsIn, int px, int fontKind) {
+    std::wstring ws = SanitizeKo(wsIn);
     if (ws.empty() || px < 8 || px > 36) return NULL;
     char pre[32];
     sprintf_s(pre, sizeof(pre), "%d:%d|", fontKind, px);
@@ -1349,7 +1484,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing Korean patch v9 (joy bridge v6 + 16b HUD + 8b menu/briefing) ===\n");
+        LogMsg("=== X-Wing Korean patch v10 (joy bridge v6 + 16b HUD + 8b menu/briefing + color-tag/num-tpl) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
