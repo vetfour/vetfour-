@@ -1,4 +1,4 @@
-// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v14 — dsound.dll proxy (x86)
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v15 — dsound.dll proxy (x86)
 // v13 = v12 + 17 more number templates (Maze score lines, Speed/Shields, Joystick Button/POV
 //       labels, Delete Pilot *?, Proving Ground Run (Levels # to #)) + dict 3602 lines.
 // v12 = v11 + number template Bonus Mission # + dict 3476 lines (v12 additions: Enter Maze,
@@ -1336,6 +1336,9 @@ static bool StartsWithKey(const char* s, const std::string& key) {
 // ("X-W Red 1 (Y" after "X-W Red 1") become Korean prefix + English remainder.
 struct Active8State { bool active; std::string enKey; std::wstring ko; int x; int y; int w; };
 static Active8State g_active8 = { false, "", L"", 0, 0, 0 };
+// v15: remember the last 8-bit line drawn so a briefing line that the game calls
+// with x=0,y=0 (it never draws it at its real spot) can be placed under its predecessor.
+static int g_last8x = 0, g_last8y = 0, g_last8h = 0;
 
 static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint32_t a4, uint32_t a5, uint32_t a6, uint32_t a7) {
     if (!g_origGlyphBlit) return;
@@ -1361,6 +1364,14 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
         std::string key;
         const std::wstring* ko = LookupDict8(s, &key);
         if (ko) {
+            // v15: a wrapped briefing line occasionally arrives at x=0,y=0 and is never drawn
+            // at its real position (blank line in the page). Put it one line under the last
+            // line drawn in the same font size.
+            bool fix00 = false;
+            if (x == 0 && y == 0 && rawH >= 17 && rawH <= 19 && g_last8h == rawH &&
+                g_last8x >= 16 && g_last8y >= 16 && g_last8y < 300) {
+                x = g_last8x; y = g_last8y + rawH + 1; fix00 = true;
+            }
             if (Draw8bitKorean(*ko, x, y, col, bmode, bpx)) {
                 g_active8.active = true;
                 g_active8.enKey = key;
@@ -1368,9 +1379,11 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
                 g_active8.x = x;
                 g_active8.y = y;
                 g_active8.w = g_last8Width;
+                g_last8x = x; g_last8y = y; g_last8h = rawH;
                 std::string esc; EscapeForLogStr(s, &esc);
                 char pre[160];
-                sprintf_s(pre, sizeof(pre), "[HIT8] x=%d y=%d col=%u h=%d px=%d \"", x, y, (unsigned)col, rawH, bpx);
+                if (fix00) sprintf_s(pre, sizeof(pre), "[HIT8FIX] x=%d y=%d (raw 0,0) col=%u h=%d px=%d \"", x, y, (unsigned)col, rawH, bpx);
+                else sprintf_s(pre, sizeof(pre), "[HIT8] x=%d y=%d col=%u h=%d px=%d \"", x, y, (unsigned)col, rawH, bpx);
                 LogTextOnce(std::string(pre) + esc + "\" -> \"" + WideToUtf8Str(*ko) + "\"");
                 return;
             }
@@ -1380,6 +1393,7 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
                 while (*p && (unsigned char)*p <= ' ') ++p;
                 const char* rem = p + g_active8.enKey.size();
                 if (*rem && Draw8bitKorean(g_active8.ko, x, y, col, bmode, bpx)) {
+                    g_last8x = x; g_last8y = y; g_last8h = rawH;
                     uint32_t newA3 = (a3 & 0xFFFF0000u) | ((uint32_t)((x + g_last8Width) & 0xFFFF));
                     g_origGlyphBlit(a1, (uint32_t)(uintptr_t)rem, newA3, a4, a5, a6, a7);
                     return;
@@ -1568,7 +1582,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing Korean patch v14 (joy bridge v6 + 16b HUD + 8b menu/briefing + v14 dict) ===\n");
+        LogMsg("=== X-Wing Korean patch v15 (joy bridge v6 + 16b HUD + 8b menu/briefing + v15 dict) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
