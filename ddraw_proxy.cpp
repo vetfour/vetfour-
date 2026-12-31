@@ -1,4 +1,4 @@
-// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v13 — dsound.dll proxy (x86)
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v14 — dsound.dll proxy (x86)
 // v13 = v12 + 17 more number templates (Maze score lines, Speed/Shields, Joystick Button/POV
 //       labels, Delete Pilot *?, Proving Ground Run (Levels # to #)) + dict 3602 lines.
 // v12 = v11 + number template Bonus Mission # + dict 3476 lines (v12 additions: Enter Maze,
@@ -937,6 +937,50 @@ static const XWNumTemplate kNumTemplates[] = {
     { "Joystick POV Down: *",             L"\uC870\uC774\uC2A4\uD2F1 POV \uC544\uB798: *" },
     { "Joystick POV Left: *",             L"\uC870\uC774\uC2A4\uD2F1 POV \uC67C\uCABD: *" },
     { "Joystick POV Right: *",            L"\uC870\uC774\uC2A4\uD2F1 POV \uC624\uB978\uCABD: *" },
+    { "Historic Mission # Score #", L"\uC5ED\uC0AC \uC784\uBB34 # \u00B7 \uC810\uC218 #" },
+    { "TOD # Mission # Score #", L"\uD22C\uC5B4 # \uC784\uBB34 # \u00B7 \uC810\uC218 #" },
+    { "Operation # with # Points", L"\uC791\uC804 # \u00B7 #\uC810" },
+    { "Mission #", L"\uC784\uBB34 #" },
+    { "Score #", L"\uC810\uC218 #" },
+    { "Spacecraft Kills (Yours): #(#)", L"\uACA9\uCD94 \uC218 (\uBCF8\uC778): #(#)" },
+    { "Spacecraft Losses: #", L"\uC190\uC2E4 \uAE30\uCCB4: #" },
+    { "Lasers Fired: #", L"\uB808\uC774\uC800 \uBC1C\uC0AC: #" },
+    { "Homing Projectiles Fired: #", L"\uC720\uB3C4 \uBBF8\uC0AC\uC77C \uBC1C\uC0AC: #" },
+    { "Spacecraft Hits: # (#%)", L"\uC6B0\uC8FC\uC120 \uBA85\uC911: # (#%)" },
+    { "Craft Hits: # (#%)", L"\uAE30\uCCB4 \uBA85\uC911: # (#%)" },
+    { "Ground Hits: # (#%)", L"\uC9C0\uC0C1 \uBA85\uC911: # (#%)" },
+    { "TOD Space Victories (Captured): # (#)", L"\uD22C\uC5B4 \uC6B0\uC8FC \uACA9\uCD94 (\uB098\uD3EC): # (#)" },
+    { "TOD Surface Victories: #", L"\uD22C\uC5B4 \uC9C0\uC0C1 \uACA9\uD30C: #" },
+    { "TOD Lasers Fired: #", L"\uD22C\uC5B4 \uB808\uC774\uC800 \uBC1C\uC0AC: #" },
+    { "TOD Homing Projectiles Fired: #", L"\uD22C\uC5B4 \uC720\uB3C4 \uBBF8\uC0AC\uC77C \uBC1C\uC0AC: #" },
+    { "TOD Craft Lost: #", L"\uD22C\uC5B4 \uC190\uC2E4 \uAE30\uCCB4: #" },
+    { "X-Wing has completed level #", L"X-\uC719 \uB808\uBCA8 # \uC644\uB8CC" },
+    { "Y-Wing has completed level #", L"Y-\uC719 \uB808\uBCA8 # \uC644\uB8CC" },
+    { "A-Wing has completed level #", L"A-\uC719 \uB808\uBCA8 # \uC644\uB8CC" },
+    { "B-Wing has completed level #", L"B-\uC719 \uB808\uBCA8 # \uC644\uB8CC" },
+    { "X-Wing Historic Combat Missions (Completed #)", L"X-\uC719 \uC5ED\uC0AC \uC804\uD22C \uC784\uBB34 (\uC644\uB8CC #)" },
+    { "X-Wing Historic Combat Missions (Completed #-#)", L"X-\uC719 \uC5ED\uC0AC \uC804\uD22C \uC784\uBB34 (\uC644\uB8CC #-#)" },
+    { "Tour # is Active", L"\uD22C\uC5B4 # \uC9C4\uD589 \uC911" },
+    { "Tour I Operation #", L"\uD22C\uC5B4 I \uC791\uC804 #" },
+    { "Tour II Operation #", L"\uD22C\uC5B4 II \uC791\uC804 #" },
+    { "Tour III Operation #", L"\uD22C\uC5B4 III \uC791\uC804 #" },
+    { "Tour IV Operation #", L"\uD22C\uC5B4 IV \uC791\uC804 #" },
+    { "Tour V Operation #", L"\uD22C\uC5B4 V \uC791\uC804 #" },
+    { "# Tour One Ribbon(s)", L"\uD22C\uC5B4 1 \uB9AC\uBCF8 #\uAC1C" },
+    { "# Tour Two Ribbon(s)", L"\uD22C\uC5B4 2 \uB9AC\uBCF8 #\uAC1C" },
+    { "# Tour Three Ribbon(s)", L"\uD22C\uC5B4 3 \uB9AC\uBCF8 #\uAC1C" },
+    { "# Tour Four Ribbon(s)", L"\uD22C\uC5B4 4 \uB9AC\uBCF8 #\uAC1C" },
+    { "# Tour Five Ribbon(s)", L"\uD22C\uC5B4 5 \uB9AC\uBCF8 #\uAC1C" },
+    { "* was Destroyed.", L"* \uACA9\uD30C\uB428." },
+    { "* was Recovered.", L"* \uD68C\uC218\uB428." },
+    { "* was Identified.", L"* \uC2DD\uBCC4\uB428." },
+    { "* was Captured.", L"* \uB098\uD3EC\uB428." },
+    { "* was Disabled.", L"* \uBB34\uB825\uD654\uB428." },
+    { "FRT: *", L"\uD654\uBB3C\uC120: *" },
+    { "CRV: *", L"\uCF54\uB974\uBCB3: *" },
+    { "FRG: *", L"\uD504\uB9AC\uAE43: *" },
+    { "STD: *", L"\uC2A4\uD0C0\uB514\uC2A4\uD2B8\uB85C\uC774\uC5B4: *" },
+    { "TRN: *", L"\uC218\uC1A1\uC120: *" },
 };
 static std::wstring g_numTplKo;
 
@@ -952,15 +996,19 @@ static bool MatchNumTemplate(const char* pat, const std::string& s, std::vector<
             caps->push_back(s.substr(st, j - st));
             ++i;
         } else if (p == '*') {
-            if (i + 1 < n && pat[i + 1] == '?' && j < s.size() && s.back() == '?') {
-                // v13: "*?" keeps the trailing '?' out of the captured name (Delete Pilot <name>?)
-                caps->push_back(s.substr(j, s.size() - 1 - j));
-                j = s.size() - 1;
+            if (i + 1 < n) {
+                // v14: '*' before a literal suffix (e.g. "* was Destroyed.", "Delete Pilot *?")
+                size_t sufLen = n - (i + 1);
+                if (s.size() < j + sufLen) return false;
+                if (s.compare(s.size() - sufLen, sufLen, pat + i + 1, sufLen) != 0) return false;
+                caps->push_back(s.substr(j, s.size() - sufLen - j));
+                j = s.size();
+                i = n;
             } else {
                 caps->push_back(s.substr(j));
                 j = s.size();
+                ++i;
             }
-            ++i;
         } else {
             if (j >= s.size() || s[j] != p) return false;
             ++j; ++i;
@@ -1520,7 +1568,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing Korean patch v13 (joy bridge v6 + 16b HUD + 8b menu/briefing + v13 dict) ===\n");
+        LogMsg("=== X-Wing Korean patch v14 (joy bridge v6 + 16b HUD + 8b menu/briefing + v14 dict) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
