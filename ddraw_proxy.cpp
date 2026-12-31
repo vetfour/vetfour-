@@ -1,4 +1,7 @@
-// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v11 — dsound.dll proxy (x86)
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v12 — dsound.dll proxy (x86)
+// v12 = v11 + number template Bonus Mission # + dict 3476 lines (v12 additions: Enter Maze,
+//       Proving Ground Maze HUD labels LEVEL:/REMAINING:/MISSED:/PASSED:/TARGETS:/SCORE:,
+//       clean-key entry for the Maze briefing timer line).
 // v11 = v10 + extra number templates (Level #/#, Mission # with # Points, Continue Tour *,
 //       Spacecraft # of #, DIS:#.#) + dict 3468 lines (v11 additions + briefing line-alignment fixes).
 // v10 = v9 + fixes for the three miss causes seen in the v9 log:
@@ -914,6 +917,7 @@ static const XWNumTemplate kNumTemplates[] = {
     { "Continue Tour *",                  L"\uD22C\uC5B4 * \uACC4\uC18D\uD558\uAE30" },
     { "Spacecraft # of #",                L"\uC6B0\uC8FC\uC120 # / #" },
     { "DIS:#.#",                          L"\uAC70\uB9AC: #.#" },
+    { "Bonus Mission #",                   L"\uBCF4\uB108\uC2A4 \uC784\uBB34 #" },
 };
 static std::wstring g_numTplKo;
 
@@ -1491,7 +1495,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing Korean patch v11 (joy bridge v6 + 16b HUD + 8b menu/briefing + v11 dict) ===\n");
+        LogMsg("=== X-Wing Korean patch v12 (joy bridge v6 + 16b HUD + 8b menu/briefing + v12 dict) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
