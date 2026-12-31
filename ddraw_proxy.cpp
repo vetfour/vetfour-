@@ -1,4 +1,6 @@
-// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v12 — dsound.dll proxy (x86)
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v13 — dsound.dll proxy (x86)
+// v13 = v12 + 17 more number templates (Maze score lines, Speed/Shields, Joystick Button/POV
+//       labels, Delete Pilot *?, Proving Ground Run (Levels # to #)) + dict 3602 lines.
 // v12 = v11 + number template Bonus Mission # + dict 3476 lines (v12 additions: Enter Maze,
 //       Proving Ground Maze HUD labels LEVEL:/REMAINING:/MISSED:/PASSED:/TARGETS:/SCORE:,
 //       clean-key entry for the Maze briefing timer line).
@@ -918,6 +920,23 @@ static const XWNumTemplate kNumTemplates[] = {
     { "Spacecraft # of #",                L"\uC6B0\uC8FC\uC120 # / #" },
     { "DIS:#.#",                          L"\uAC70\uB9AC: #.#" },
     { "Bonus Mission #",                   L"\uBCF4\uB108\uC2A4 \uC784\uBB34 #" },
+    { "Gates Passed: #",                  L"\uD1B5\uACFC\uD55C \uAC8C\uC774\uD2B8: #" },
+    { "Gates Missed: #",                  L"\uB193\uCE5C \uAC8C\uC774\uD2B8: #" },
+    { "Gates Remaining: #",               L"\uB0A8\uC740 \uAC8C\uC774\uD2B8: #" },
+    { "Rounds Fired: #",                  L"\uBC1C\uC0AC \uD69F\uC218: #" },
+    { "Target Hits: # (#%)",              L"\uBA85\uC911: # (#%)" },
+    { "Score # Level #",                  L"\uC810\uC218 # \u00B7 \uB808\uBCA8 #" },
+    { "Score: #",                         L"\uC810\uC218: #" },
+    { "Speed: # MGLT",                    L"\uC18D\uB3C4: # MGLT" },
+    { "Shields/Hull: # SBD/# RU",         L"\uC2E4\uB4DC/\uC120\uCCB4: # SBD/# RU" },
+    { "# RU Hull",                        L"# RU \uC120\uCCB4" },
+    { "Delete Pilot *?",                  L"\uD30C\uC77C\uB7FF * \uC0AD\uC81C\uD560\uAE4C\uC694?" },
+    { "Proving Ground Run (Levels # to #)", L"\uC2DC\uD5D8\uC7A5 \uC8FC\uD589 (\uB808\uBCA8 #~#)" },
+    { "Joystick Button #: *",             L"\uC870\uC774\uC2A4\uD2F1 \uBC84\uD2BC #: *" },
+    { "Joystick POV Up: *",               L"\uC870\uC774\uC2A4\uD2F1 POV \uC704: *" },
+    { "Joystick POV Down: *",             L"\uC870\uC774\uC2A4\uD2F1 POV \uC544\uB798: *" },
+    { "Joystick POV Left: *",             L"\uC870\uC774\uC2A4\uD2F1 POV \uC67C\uCABD: *" },
+    { "Joystick POV Right: *",            L"\uC870\uC774\uC2A4\uD2F1 POV \uC624\uB978\uCABD: *" },
 };
 static std::wstring g_numTplKo;
 
@@ -933,8 +952,14 @@ static bool MatchNumTemplate(const char* pat, const std::string& s, std::vector<
             caps->push_back(s.substr(st, j - st));
             ++i;
         } else if (p == '*') {
-            caps->push_back(s.substr(j));
-            j = s.size();
+            if (i + 1 < n && pat[i + 1] == '?' && j < s.size() && s.back() == '?') {
+                // v13: "*?" keeps the trailing '?' out of the captured name (Delete Pilot <name>?)
+                caps->push_back(s.substr(j, s.size() - 1 - j));
+                j = s.size() - 1;
+            } else {
+                caps->push_back(s.substr(j));
+                j = s.size();
+            }
             ++i;
         } else {
             if (j >= s.size() || s[j] != p) return false;
@@ -1495,7 +1520,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing Korean patch v12 (joy bridge v6 + 16b HUD + 8b menu/briefing + v12 dict) ===\n");
+        LogMsg("=== X-Wing Korean patch v13 (joy bridge v6 + 16b HUD + 8b menu/briefing + v13 dict) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
