@@ -1,42 +1,52 @@
-// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) joystick diagnostic probe v3 - dsound.dll proxy (x86)
+// ============================================================================
+// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - JOYSTICK BRIDGE v4
+// dsound.dll proxy (x86)
 //
-// Purpose:
-//   * Pure dsound.dll proxy: forwards the DirectSound exports to the system dsound.dll
-//     (same naked-jmp forwarding as v1/v2). Audio behaves exactly as before.
-//   * DIAGNOSTIC ONLY - it does not change how the game reads the joystick. It answers:
-//       - which WinMM joystick IDs exist on this PC (joyGetNumDevs / joyGetDevCapsA / joyGetPosEx
-//         for ids 0..15, direct calls from this DLL), names, VID/PID, buttons, caps, axis ranges
-//         and current axis/button/POV values,
-//       - what DirectInput sees (DirectInput8 CreateDevice/EnumDevices + legacy DirectInputCreateA
-//         enumeration through the game's own dinput.dll), device names / GUIDs / axes / buttons,
-//       - what the GAME itself calls: IAT wrappers on
-//           0x005A92B4 joyGetNumDevs
-//           0x005A92A8 joyGetDevCapsA
-//           0x005A92A4 joyGetPosEx
-//           0x005A9020 DirectInputCreateA
-//         log the first calls in full (id, flags, return value, values) and count all of them,
-//       - one read-only inline hook on XWA's joystick enumeration function 0x00540D40
-//         (prologue-verified before patching; logs entry/return and the game's joystick globals),
-//       - a 3-second summary: call counts per id, return codes, the game's joystick globals
-//         (connected flags, mapped device ids, main index) and a live position line per
-//         responding device.
+// Why: XWA reads joysticks through WinMM only (joyGetNumDevs / joyGetDevCapsA /
+// joyGetPosEx) and scans ids 0..15. On this PC the WinMM list holds only Razer
+// keyboard/keypad virtual controllers (0x1532) and the real
+// "SideWinder Force Feedback 2 Joystick" (045E:001B) is NOT in the WinMM list
+// at all - it is only reachable through DirectInput8. (v3 probe log, 2027-01-01)
 //
-//   Static analysis of the decrypted dump (see XWA_HOOK_MAP.md):
-//     XWA reads joysticks through WINMM only (joyGetNumDevs -> joyGetDevCapsA -> joyGetPosEx);
-//     joyGetPos is NOT imported. DINPUT.dll DirectInputCreateA is only used for force feedback.
-//     0x540D40  joystick enumeration: loops id = 0..joyGetNumDevs()-1, caps OK + joyGetPosEx
-//               (dwSize 0x34, dwFlags 0x483) OK -> accepts up to 2 devices into slot 0/1
-//               (ids at 0x9F688C / 0x9F6890, connected bytes 0x9F6896 / 0x9F6897,
-//                hasPOV bytes 0x9F6898 / 0x9F68999, numButtons bytes 0x9F689A / 0x9F689B).
-//               If [0x9F691E] (main controller index, 0 = first) is non-zero, only the Nth
-//               caps-OK device is accepted; if that finds nothing, an unfiltered second pass runs.
-//     0x541240  slot -> WinMM device id   (0x9F688C[slot])
-//     0x541030  connected joystick count  (0x9F6896/0x9F6897)
-//     0x50B7xx  controller init: joyGetDevCapsA(devId, ..., 0x194) of the mapped slot
-//     0x50BAxx  controller poll: joyGetPosEx(devId, JOYINFOEX, dwSize 0x34, flags 0x4CF)
-//     0x541050  calibration/axis read: joyGetPosEx(devId, dwSize 0x34, flags 0x4C3)
+// What this DLL does:
+//   * It is a dsound.dll proxy (same 7 DirectSound exports forwarded to the
+//     system dsound.dll as v1..v3). Audio path is untouched.
+//   * It replaces the game's IAT slots for
+//         joyGetNumDevs  (0x005A92B4)
+//         joyGetDevCapsA (0x005A92A8)
+//         joyGetPosEx    (0x005A92A4)
+//     with a virtual WinMM joystick device on id 0 ("SideWinder FF2 (Bridge)",
+//     wMid=0x045E wPid=0x001B, 4 axes, 8 buttons, POV hat). All other ids
+//     (the Razer virtual pads) are hidden: caps -> JOYERR_PARMS,
+//     posEx -> JOYERR_UNPLUGGED.
+//   * The virtual device's data is read from the real stick through
+//     DirectInput8: DirectInput8Create -> EnumDevices(DI8DEVCLASS_GAMECTRL,
+//     DIEDFL_ATTACHEDONLY) -> Razer (vendor 0x1532) skipped, prefer
+//     vendor 0x045E / product 0x001B or a name containing "SideWinder"
+//     (else the first non-Razer game controller) -> CreateDevice ->
+//     SetCooperativeLevel(DISCL_NONEXCLUSIVE | DISCL_BACKGROUND) ->
+//     SetDataFormat(DIJOYSTATE2-equivalent, 272 bytes) ->
+//     axis range 0..65535 (deadzone 0, saturation 10000) -> Acquire ->
+//     Poll + GetDeviceState (DIERR_INPUTLOST / DIERR_NOTACQUIRED -> Acquire).
+//     Because the level is NONEXCLUSIVE | BACKGROUND the reader never takes the
+//     device away from XWA's own DirectInput force-feedback device.
+//   * DirectInputCreateA (0x005A9020, DINPUT.dll) is NOT blocked: the game's
+//     call goes straight through to the original (only a call log is kept),
+//     so XWA's own DirectInput force feedback init works as before.
 //
-// Output (game folder = current directory): xwa_joy_log.txt  (refreshed every line, 3 s summary)
+// WinMM JOYINFOEX <- DIJOYSTATE2 mapping (virtual id 0):
+//     dwXpos = lX            (stick X)
+//     dwYpos = lY            (stick Y)
+//     dwZpos = rglSlider[0]  (throttle lever)
+//     dwRpos = lRz           (Z rotation / twist = rudder)
+//     dwUpos = lZ, dwVpos = lRx  (not claimed in caps, unused by XWA)
+//     dwButtons = rgbButtons[0..7] -> bits 0..7
+//     dwButtonNumber = number of pressed buttons
+//     dwPOV = rgdwPOV[0] centi-degrees, 0xFFFF when centered
+//
+// Output (game folder = current directory): xwa_joy_log.txt  (refreshed every
+// line, [SUM]/[POS] every 3 s).
+// ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
 #define DIRECTINPUT_VERSION 0x0800
@@ -50,24 +60,31 @@
 #include <string.h>
 
 // ---- exe addresses (image base 0x00400000) --------------------------------
-#define VA_IAT_DINPUT_CREATEA 0x005A9020u   // DINPUT.dll!DirectInputCreateA
+#define VA_IAT_DINPUT_CREATEA 0x005A9020u   // DINPUT.dll!DirectInputCreateA (FF only, passed through)
 #define VA_IAT_JOYGETPOSEX    0x005A92A4u   // WINMM.dll!joyGetPosEx
 #define VA_IAT_JOYGETDEVCAPSA 0x005A92A8u   // WINMM.dll!joyGetDevCapsA
 #define VA_IAT_JOYGETNUMDEVS  0x005A92B4u   // WINMM.dll!joyGetNumDevs
 
-#define VA_XWA_JOY_ENUM       0x00540D40u   // joystick enumeration / init
-
-// ---- XWA joystick globals (.data / .bss, not encrypted) --------------------
+// ---- XWA joystick globals (.data/.bss, not encrypted; read-only for logging)
 #define VA_JOY_DEV_IDS        0x009F688Cu   // DWORD[2]  slot -> winmm device id
-#define VA_JOY_BYTE_94        0x009F6894u   // byte (set to 1 at enum start)
-#define VA_JOY_BYTE_95        0x009F6895u   // byte (set to 1 at enum start)
+#define VA_JOY_BYTE_94        0x009F6894u
+#define VA_JOY_BYTE_95        0x009F6895u
 #define VA_JOY_CONNECTED      0x009F6896u   // byte[2]   slot connected flag
-#define VA_JOY_HASPOV         0x009F6898u   // byte[2]   slot has POV hat (caps bit 4)
-#define VA_JOY_NUMBUTTONS     0x009F689Au   // byte[2]   slot number of buttons (caps low byte)
-#define VA_JOY_MAIN_INDEX     0x009F691Eu   // byte      main controller index (0 = first)
+#define VA_JOY_HASPOV         0x009F6898u   // byte[2]   slot has POV hat
+#define VA_JOY_NUMBUTTONS     0x009F689Au   // byte[2]   slot number of buttons
+#define VA_JOY_MAIN_INDEX     0x009F691Eu   // byte      main controller index
 
+#define LOG_VER               "v4"
 #define DETAIL_LIMIT          48            // detailed [GAME] lines per API
-#define LOG_VER               "v3"
+
+// ---- virtual joystick identity (id 0) -------------------------------------
+#define VJOY_MID              0x045Eu
+#define VJOY_PID              0x001Bu
+#define VJOY_NAME             "SideWinder FF2 (Bridge)"
+#define VJOY_NUMBUTTONS       8u
+#define VJOY_NUMAXES          4u
+#define VJOY_MAXAXES          6u
+#define VJOY_MAXBUTTONS       32u
 
 // ---- types ----------------------------------------------------------------
 typedef UINT     (WINAPI *PFN_joyGetNumDevs)(void);
@@ -82,7 +99,6 @@ static FILE* g_log = NULL;
 static CRITICAL_SECTION g_cs;
 static bool g_csInit = false;
 static DWORD g_t0 = 0;
-static volatile LONG g_dsCalled = 0;
 static char g_exePath[MAX_PATH] = {0};
 
 static FARPROC g_fn_DirectSoundCreate = NULL;
@@ -93,42 +109,86 @@ static FARPROC g_fn_DirectSoundCaptureCreate = NULL;
 static FARPROC g_fn_DirectSoundCaptureEnumA = NULL;
 static FARPROC g_fn_DirectSoundCaptureEnumW = NULL;
 
-// real (system) API pointers for our own diagnostics
-static PFN_joyGetNumDevs    g_real_joyNumDevs = NULL;
-static PFN_joyGetDevCapsA   g_real_joyCapsA = NULL;
-static PFN_joyGetPosEx      g_real_joyPosEx = NULL;
-static PFN_DirectInputCreateA g_real_DICreateA = NULL;
-
 // IAT originals (saved just before patching)
-static PFN_joyGetNumDevs    g_iatOrig_joyNumDevs = NULL;
-static PFN_joyGetDevCapsA   g_iatOrig_joyCapsA = NULL;
-static PFN_joyGetPosEx      g_iatOrig_joyPosEx = NULL;
 static PFN_DirectInputCreateA g_iatOrig_DICreateA = NULL;
-
 static bool g_iatHooked_numDevs = false, g_iatHooked_capsA = false, g_iatHooked_posEx = false, g_iatHooked_diCreate = false;
-static volatile LONG g_inlineInstalled = 0;
-static char g_hookReport[2048] = {0};
 
 // game call counters
 static volatile LONG g_cnt_numDevs = 0;
 static volatile LONG g_cnt_caps = 0;
 static volatile LONG g_cnt_posEx = 0;
 static volatile LONG g_cnt_diCreate = 0;
-static volatile LONG g_cnt_enum = 0;
-static volatile UINT g_last_numDevs = 0;
 static volatile LONG g_capsCalls[16];
 static volatile LONG g_capsOk[16];
+static volatile LONG g_capsLastRet[16];
 static volatile LONG g_posCalls[16];
 static volatile LONG g_posOk[16];
 static volatile LONG g_posLastRet[16];
-static volatile LONG g_capsLastRet[16];
 static volatile DWORD g_posLastFlags[16];
-static volatile int g_lastEnumRet = -1;
+static volatile LONG g_posOtherIds = 0;
+static volatile LONG g_deniedNotReady = 0;
+static volatile LONG g_neutralServed = 0;
 
-// joystick enumeration inline hook
-typedef int (__cdecl *JoyEnumFn)(void);
-static JoyEnumFn g_origJoyEnum = NULL;
-static uint8_t g_trampJoyEnum[48];
+// ---- selection / DirectInput8 state ---------------------------------------
+#define SEL_PENDING   0
+#define SEL_FOUND     1
+#define SEL_NOTFOUND  2
+
+static volatile LONG g_phase = SEL_PENDING;
+static HANDLE g_hSelDone = NULL;            // manual-reset: first selection attempt finished
+static CRITICAL_SECTION g_openCs;           // serialises open attempts (reader thread + hook retry)
+static volatile DWORD g_lastOpenTryTick = 0;
+static IDirectInput8A* g_di8 = NULL;
+static IDirectInputDevice8A* g_dev = NULL;
+static HWND g_hwnd = NULL;                  // hidden window (only used if coop level needs one)
+static char g_devName[260] = {0};
+static char g_devInst[64] = {0};
+static char g_devProd[64] = {0};
+static int  g_devSelIdx = -1;
+static int  g_axisSeen = 0, g_axisRangeOk = 0, g_axisRangeFail = 0;
+
+// reader loop counters
+static volatile LONG g_samples = 0;
+static volatile LONG g_readErrs = 0;
+static volatile LONG g_acquireTry = 0;
+static volatile LONG g_acquireOk = 0;
+static volatile LONG g_acquireFails = 0;
+static volatile LONG g_lastHr = 0;
+static volatile LONG g_reopenCount = 0;
+
+// snapshot of the last DI8 state (guarded by g_cs)
+struct Snap {
+    bool  valid;
+    DWORD tick;
+    DWORD x, y, z, r, u, v;             // virtual WinMM values 0..65535
+    DWORD buttons;                      // 8 bits
+    DWORD btnCount;
+    DWORD pov;                          // centi-degrees, 0xFFFF = centered
+    LONG  rawLX, rawLY, rawLZ, rawLRx, rawLRy, rawLRz, rawSl0, rawSl1;
+    DWORD rawPov;
+};
+static Snap g_snap;
+
+// seen min/max over the run (to prove the axes move even between [POS] samples)
+static volatile LONG g_seenMin[4] = { 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF, 0x7FFFFFFF };
+static volatile LONG g_seenMax[4] = { -1, -1, -1, -1 };
+static volatile LONG g_btnSeen = 0;
+
+// ---- GUID constants (own copies; no dxguid.lib dependency) -----------------
+static const GUID kIID_IDirectInput8A = { 0xBF798030, 0x483A, 0x4DA2, { 0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00 } };
+static const GUID kGuidAxisX  = { 0xA36D02E0, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static const GUID kGuidAxisY  = { 0xA36D02E1, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static const GUID kGuidAxisZ  = { 0xA36D02E2, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static const GUID kGuidAxisRz = { 0xA36D02E3, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static const GUID kGuidSlider = { 0xA36D02E4, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static const GUID kGuidAxisRx = { 0xA36D02F4, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static const GUID kGuidAxisRy = { 0xA36D02F5, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+static const GUID kGuidPov    = { 0xA36D02F2, 0xC9F3, 0x11CF, { 0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00 } };
+
+// our own c_dfDIJoystick2-equivalent data format (DIJOYSTATE2 layout, 272 B)
+#define DF_OBJ_MAX 144
+static DIOBJECTDATAFORMAT g_dfObjs[DF_OBJ_MAX];
+static DIDATAFORMAT g_df;
 
 // ---- small helpers ---------------------------------------------------------
 static double Elapsed() { return (double)(GetTickCount() - g_t0) / 1000.0; }
@@ -160,6 +220,20 @@ static const char* ErrName(MMRESULT r) {
     case 166: return "JOYERR_NOCANDO";
     case 167: return "JOYERR_UNPLUGGED";
     default:  return "ERR";
+    }
+}
+
+static const char* HrName(HRESULT hr) {
+    switch (hr) {
+    case S_OK:                          return "S_OK";
+    case DI_NOEFFECT:                   return "DI_NOEFFECT";
+    case DIERR_INPUTLOST:               return "DIERR_INPUTLOST";
+    case DIERR_NOTACQUIRED:             return "DIERR_NOTACQUIRED";
+    case DIERR_UNPLUGGED:               return "DIERR_UNPLUGGED";
+    case DIERR_OTHERAPPHASPRIO:         return "DIERR_OTHERAPPHASPRIO";
+    case DIERR_INVALIDPARAM:            return "DIERR_INVALIDPARAM";
+    case DIERR_NOTINITIALIZED:          return "DIERR_NOTINITIALIZED";
+    default:                            return "HR";
     }
 }
 
@@ -203,7 +277,7 @@ static void GuidStr(const GUID& g, char* out, size_t n) {
               g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
 }
 
-// readable byte/dword read guarded by IsBadReadPtr
+// guarded memory reads (XWA globals; only used for read-only logging)
 static bool ReadByte(uint32_t va, unsigned char* out) {
     const void* p = (const void*)(uintptr_t)va;
     if (IsBadReadPtr(p, 1)) return false;
@@ -236,79 +310,121 @@ static void GlobalsStr(char* out, size_t n) {
         c0, c1, p0, p1, b0, b1, id0, id1, mi, b94, b95);
 }
 
-// ---------------------------------------------------------------------------
-// own device snapshot (direct WinMM calls, independent of the game)
-// ---------------------------------------------------------------------------
-static void PosLine(unsigned id, const JOYINFOEX& ji, const char* prefix, const char* extra) {
-    char pov[48];
-    Log("%s id=%2u %s X=%u Y=%u Z=%u R=%u U=%u V=%u buttons=0x%08X(%u) btnNo=%u pov=%s%s",
-        prefix, id, extra,
-        ji.dwXpos, ji.dwYpos, ji.dwZpos, ji.dwRpos, ji.dwUpos, ji.dwVpos,
-        ji.dwButtons, PopCount(ji.dwButtons), ji.dwButtonNumber, PovStr(pov, sizeof(pov), ji.dwPOV),
-        ji.dwReserved1 || ji.dwReserved2 ? "" : "");
+// ===========================================================================
+// DirectInput8 side: our own hidden window (fallback only)
+// ===========================================================================
+static bool EnsureHiddenWindow() {
+    if (g_hwnd) return true;
+    HINSTANCE hi = GetModuleHandleA(NULL);
+    WNDCLASSEXA wc; ZeroMemory(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcA;
+    wc.hInstance = hi;
+    wc.lpszClassName = "XWAJoyBridgeWnd";
+    ATOM a = RegisterClassExA(&wc);
+    DWORD e = GetLastError();
+    if (!a && e != ERROR_CLASS_ALREADY_EXISTS) { Log("[DI8] RegisterClassExA failed err=%lu", e); return false; }
+    g_hwnd = CreateWindowExA(0, "XWAJoyBridgeWnd", "xwa_joybridge", WS_OVERLAPPED, 0, 0, 0, 0, NULL, NULL, hi, NULL);
+    if (!g_hwnd) { Log("[DI8] CreateWindowExA(hidden) failed err=%lu", GetLastError()); return false; }
+    Log("[DI8] hidden window created hwnd=%p class=XWAJoyBridgeWnd", (void*)g_hwnd);
+    return true;
 }
 
-static unsigned g_selfPosOkMask = 0;
-static unsigned g_lastCapsMask = 0xFFFFFFFFu;
+// ===========================================================================
+// data format: same layout as c_dfDIJoystick2 (DIJOYSTATE2, 272 B)
+// ===========================================================================
+static void BuildDataFormat() {
+    if (g_df.dwSize) return;
+    int n = 0;
+    const DWORD ax = DIDFT_OPTIONAL | DIDFT_AXIS | DIDFT_ANYINSTANCE;
+    const DWORD pov = DIDFT_OPTIONAL | DIDFT_POV | DIDFT_ANYINSTANCE;
+    const DWORD btn = DIDFT_OPTIONAL | DIDFT_BUTTON | DIDFT_ANYINSTANCE;
+    ZeroMemory(g_dfObjs, sizeof(g_dfObjs));
 
-// returns mask of ids where joyGetDevCapsA succeeded
-static unsigned SelfSnapshot(const char* why, bool logPositions, bool logFailIds) {
-    if (!g_real_joyNumDevs || !g_real_joyCapsA || !g_real_joyPosEx) {
-        Log("[SELF] winmm joystick functions not available - snapshot skipped");
-        return 0;
+    #define DF_ADD_AXIS(g, field) do { \
+        g_dfObjs[n].pguid = &(g); \
+        g_dfObjs[n].dwOfs = (DWORD)FIELD_OFFSET(DIJOYSTATE2, field); \
+        g_dfObjs[n].dwType = ax; \
+        g_dfObjs[n].dwFlags = DIDOI_ASPECTPOSITION; ++n; } while (0)
+
+    DF_ADD_AXIS(kGuidAxisX,  lX);
+    DF_ADD_AXIS(kGuidAxisY,  lY);
+    DF_ADD_AXIS(kGuidAxisZ,  lZ);
+    DF_ADD_AXIS(kGuidAxisRx, lRx);
+    DF_ADD_AXIS(kGuidAxisRy, lRy);
+    DF_ADD_AXIS(kGuidAxisRz, lRz);
+    g_dfObjs[n].pguid = &kGuidSlider; g_dfObjs[n].dwOfs = (DWORD)FIELD_OFFSET(DIJOYSTATE2, rglSlider[0]); g_dfObjs[n].dwType = ax; g_dfObjs[n].dwFlags = DIDOI_ASPECTPOSITION; ++n;
+    g_dfObjs[n].pguid = &kGuidSlider; g_dfObjs[n].dwOfs = (DWORD)FIELD_OFFSET(DIJOYSTATE2, rglSlider[1]); g_dfObjs[n].dwType = ax; g_dfObjs[n].dwFlags = DIDOI_ASPECTPOSITION; ++n;
+    for (int i = 0; i < 4; ++i) {
+        g_dfObjs[n].pguid = &kGuidPov;
+        g_dfObjs[n].dwOfs = (DWORD)(FIELD_OFFSET(DIJOYSTATE2, rgdwPOV) + i * sizeof(DWORD));
+        g_dfObjs[n].dwType = pov; g_dfObjs[n].dwFlags = 0; ++n;
     }
-    UINT nd = g_real_joyNumDevs();
-    Log("[SELF] ---- WinMM joystick enumeration (%s) t=%.1fs ----", why, Elapsed());
-    Log("[SELF] joyGetNumDevs() = %u  (id range tested: 0..15)", nd);
-    unsigned mask = 0;
-    for (UINT id = 0; id < 16; ++id) {
-        JOYCAPSA caps; ZeroMemory(&caps, sizeof(caps));
-        MMRESULT rc = g_real_joyCapsA(id, &caps, sizeof(JOYCAPSA));
-        if (rc != JOYERR_NOERROR) {
-            if (logFailIds) Log("[SELF] id=%2u joyGetDevCapsA -> %s(%u)", id, ErrName(rc), (unsigned)rc);
-            continue;
-        }
-        mask |= (1u << id);
-        char fl[96], nm[64];
-        CapsFlagStr(caps.wCaps, fl, sizeof(fl));
-        CopyName(nm, sizeof(nm), caps.szPname, sizeof(caps.szPname));
-        Log("[SELF] id=%2u caps OK(0) pname=\"%s\" wMid=0x%04X wPid=0x%04X wCaps=0x%04X[%s] wNumButtons=%u wMaxAxes=%u wMaxButtons=%u period=%u..%u",
-            id, nm, caps.wMid, caps.wPid, caps.wCaps, fl, caps.wNumButtons, caps.wMaxAxes, caps.wMaxButtons,
-            caps.wPeriodMin, caps.wPeriodMax);
-        Log("[SELF] id=%2u   range X=%d..%d Y=%d..%d Z=%d..%d R=%d..%d U=%d..%d V=%d..%d",
-            id, (int)caps.wXmin, (int)caps.wXmax, (int)caps.wYmin, (int)caps.wYmax, (int)caps.wZmin, (int)caps.wZmax,
-            (int)caps.wRmin, (int)caps.wRmax, (int)caps.wUmin, (int)caps.wUmax, (int)caps.wVmin, (int)caps.wVmax);
-        if (logPositions) {
-            JOYINFOEX ji; ZeroMemory(&ji, sizeof(ji));
-            ji.dwSize = sizeof(JOYINFOEX); ji.dwFlags = 0x4CF;   // XWA poll flags
-            MMRESULT rp = g_real_joyPosEx(id, &ji);
-            if (rp == JOYERR_NOERROR) {
-                char pov[48];
-                Log("[SELF] id=%2u joyGetPosEx(dwSize=%u,flags=0x4CF) OK(0): X=%u Y=%u Z=%u R=%u U=%u V=%u buttons=0x%08X(%u) pov=%s",
-                    id, (unsigned)sizeof(JOYINFOEX), ji.dwXpos, ji.dwYpos, ji.dwZpos, ji.dwRpos, ji.dwUpos, ji.dwVpos,
-                    ji.dwButtons, PopCount(ji.dwButtons), PovStr(pov, sizeof(pov), ji.dwPOV));
-            } else {
-                Log("[SELF] id=%2u joyGetPosEx(dwSize=%u,flags=0x4CF) -> %s(%u)", id, (unsigned)sizeof(JOYINFOEX), ErrName(rp), (unsigned)rp);
-            }
-        }
+    for (int i = 0; i < 128; ++i) {
+        g_dfObjs[n].pguid = NULL;   // same as c_dfDIJoystick2: buttons are matched by type/instance, in order
+        g_dfObjs[n].dwOfs = (DWORD)(FIELD_OFFSET(DIJOYSTATE2, rgbButtons) + i);
+        g_dfObjs[n].dwType = btn; g_dfObjs[n].dwFlags = 0; ++n;
     }
-    if (mask == 0) Log("[SELF] no WinMM joystick id reported caps OK (0..15)");
-    else {
-        char ml[96] = {0};
-        for (int i = 0; i < 16; ++i) if (mask & (1u << i)) { char t[8]; sprintf_s(t, sizeof(t), "%s%d", ml[0] ? "," : "", i); strcat_s(ml, sizeof(ml), t); }
-        Log("[SELF] caps-OK ids: %s (mask 0x%04X)", ml, mask);
-    }
-    g_lastCapsMask = mask;
-    return mask;
+    #undef DF_ADD_AXIS
+
+    g_df.dwSize = sizeof(DIDATAFORMAT);
+    g_df.dwObjSize = sizeof(DIOBJECTDATAFORMAT);
+    g_df.dwFlags = DIDF_ABSAXIS;
+    g_df.dwDataSize = sizeof(DIJOYSTATE2);
+    g_df.dwNumObjs = (DWORD)n;
+    g_df.rgodf = g_dfObjs;
 }
 
-// ---------------------------------------------------------------------------
-// DirectInput enumeration (self diagnostic)
-// ---------------------------------------------------------------------------
+// enumerate axes: set range 0..65535, deadzone 0, saturation 10000
+static BOOL CALLBACK EnumAxesCb(LPCDIDEVICEOBJECTINSTANCEA oi, LPVOID pContext) {
+    if (!oi || oi->dwSize < 4) return DIENUM_CONTINUE;
+    IDirectInputDevice8A* dev = (IDirectInputDevice8A*)pContext;
+    if (!dev) return DIENUM_CONTINUE;
+    ++g_axisSeen;
+    char nm[64] = "";
+    if (oi->dwSize >= 292) CopyName(nm, sizeof(nm), oi->tszName, sizeof(oi->tszName));
+
+    DIPROPRANGE pr; ZeroMemory(&pr, sizeof(pr));
+    pr.diph.dwSize = sizeof(DIPROPRANGE);
+    pr.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+    pr.diph.dwObj = oi->dwType;
+    pr.diph.dwHow = DIPH_BYID;
+    pr.lMin = 0; pr.lMax = 65535;
+    HRESULT hrRange = dev->SetProperty(DIPROP_RANGE, &pr.diph);
+
+    DIPROPDWORD pd; ZeroMemory(&pd, sizeof(pd));
+    pd.diph.dwSize = sizeof(DIPROPDWORD);
+    pd.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+    pd.diph.dwObj = oi->dwType;
+    pd.diph.dwHow = DIPH_BYID;
+    pd.dwData = 0;
+    HRESULT hrDz = dev->SetProperty(DIPROP_DEADZONE, &pd.diph);
+    pd.dwData = 10000;
+    HRESULT hrSat = dev->SetProperty(DIPROP_SATURATION, &pd.diph);
+
+    DIPROPRANGE gr; ZeroMemory(&gr, sizeof(gr));
+    gr.diph.dwSize = sizeof(DIPROPRANGE);
+    gr.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+    gr.diph.dwObj = oi->dwType;
+    gr.diph.dwHow = DIPH_BYID;
+    gr.lMin = -1; gr.lMax = -1;
+    HRESULT hrGet = dev->GetProperty(DIPROP_RANGE, &gr.diph);
+
+    if (SUCCEEDED(hrRange)) ++g_axisRangeOk; else ++g_axisRangeFail;
+
+    Log("[DI8]   axis type=0x%08X ofs=0x%X name=\"%s\" | SetProperty RANGE 0..65535 -> hr=0x%08X | DEADZONE 0 -> 0x%08X | SATURATION 10000 -> 0x%08X | now range=%ld..%ld (hr=0x%08X)",
+        oi->dwType, oi->dwOfs, nm, (unsigned)hrRange, (unsigned)hrDz, (unsigned)hrSat,
+        gr.lMin, gr.lMax, (unsigned)hrGet);
+    return DIENUM_CONTINUE;
+}
+
+// ===========================================================================
+// DirectInput8 device enumeration / selection
+// ===========================================================================
 struct DevRec {
     GUID inst; GUID prod;
-    char instanceName[260]; char productName[260];
     DWORD devType; DWORD size;
+    char name[260]; char prodName[260];
 };
 static DevRec g_devs[32];
 static int g_devCount = 0;
@@ -322,228 +438,465 @@ static BOOL CALLBACK DiEnumCb(LPCDIDEVICEINSTANCEA inst, LPVOID) {
     d.size = inst->dwSize;
     if (inst->dwSize >= 40) { d.inst = inst->guidInstance; d.prod = inst->guidProduct; d.devType = inst->dwDevType; }
     if (inst->dwSize >= 560) {
-        CopyName(d.instanceName, sizeof(d.instanceName), inst->tszInstanceName, sizeof(inst->tszInstanceName));
-        CopyName(d.productName, sizeof(d.productName), inst->tszProductName, sizeof(inst->tszProductName));
+        CopyName(d.name, sizeof(d.name), inst->tszInstanceName, sizeof(inst->tszInstanceName));
+        CopyName(d.prodName, sizeof(d.prodName), inst->tszProductName, sizeof(inst->tszProductName));
     } else {
-        strcpy_s(d.instanceName, sizeof(d.instanceName), "(short DIDEVICEINSTANCE)");
+        strcpy_s(d.name, sizeof(d.name), "(short DIDEVICEINSTANCE)");
     }
     ++g_devCount;
     return DIENUM_CONTINUE;
 }
 
-static int g_objLogged = 0;
-static BOOL CALLBACK DiObjCb(LPCDIDEVICEOBJECTINSTANCEA oi, LPVOID) {
-    if (!oi || oi->dwSize < 4) return DIENUM_CONTINUE;
-    if (g_objLogged >= 80) return DIENUM_STOP;
-    if (oi->dwSize >= 32) {
-        char nm[64] = "";
-        if (oi->dwSize >= 292) CopyName(nm, sizeof(nm), oi->tszName, sizeof(oi->tszName));
-        Log("[SELF]     obj type=0x%08X ofs=0x%X flags=0x%X name=\"%s\"", oi->dwType, oi->dwOfs, oi->dwFlags, nm);
-        ++g_objLogged;
+static bool StrContainsNoCase(const char* hay, const char* needle) {
+    if (!hay || !needle) return false;
+    size_t nl = strlen(needle);
+    if (!nl) return true;
+    for (const char* p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nl && p[i]) {
+            char a = p[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+            if (a != b) break;
+            ++i;
+        }
+        if (i == nl) return true;
     }
-    return DIENUM_CONTINUE;
+    return false;
 }
 
-static void LogDevList(const char* src, int count) {
-    for (int i = 0; i < count; ++i) {
-        char gi[64], gp[64];
-        GuidStr(g_devs[i].inst, gi, sizeof(gi));
-        GuidStr(g_devs[i].prod, gp, sizeof(gp));
-        Log("[SELF] %s device #%d: name=\"%s\" product=\"%s\" devType=0x%X instGUID={%s} prodGUID={%s} (dwSize=%u)",
-            src, i, g_devs[i].instanceName, g_devs[i].productName, g_devs[i].devType, gi, gp, g_devs[i].size);
-    }
-    if (count == 0) Log("[SELF] %s: no devices enumerated", src);
+static unsigned DevVendor(const DevRec& d) { return (unsigned)(d.prod.Data1 & 0xFFFF); }
+static unsigned DevProduct(const DevRec& d) { return (unsigned)((d.prod.Data1 >> 16) & 0xFFFF); }
+static bool IsRazerDev(const DevRec& d) { return DevVendor(d) == 0x1532u; }
+
+static bool IsTargetFF2(const DevRec& d) {
+    if (IsRazerDev(d)) return false;
+    if (DevVendor(d) == VJOY_MID && DevProduct(d) == VJOY_PID) return true;   // 045E:001B
+    if (StrContainsNoCase(d.name, "SideWinder") || StrContainsNoCase(d.prodName, "SideWinder")) return true;
+    return false;
 }
 
-static const GUID kIID_IDirectInput8A = { 0xBF798030, 0x483A, 0x4DA2, { 0xAA, 0x99, 0x5D, 0x64, 0xED, 0x36, 0x97, 0x00 } };
+static int PickDevice() {
+    for (int i = 0; i < g_devCount; ++i) if (IsTargetFF2(g_devs[i])) return i;
+    for (int i = 0; i < g_devCount; ++i) if (!IsRazerDev(g_devs[i])) return i;
+    return -1;
+}
 
-static void SelfDInput() {
-    Log("[SELF] ---- DirectInput enumeration (self) t=%.1fs ----", Elapsed());
-    HINSTANCE hInst = GetModuleHandleA(NULL);
-
-    // --- DirectInput 8 (dinput8.dll) ---
+static bool EnsureDi8() {
+    if (g_di8) return true;
     char path[MAX_PATH] = {0};
     GetSystemDirectoryA(path, MAX_PATH);
     strcat_s(path, "\\dinput8.dll");
     HMODULE h8 = LoadLibraryA(path);
-    if (!h8) {
-        Log("[SELF] DI8: LoadLibrary %s failed (%lu)", path, GetLastError());
-    } else {
-        PFN_DirectInput8Create pfn = (PFN_DirectInput8Create)(void*)GetProcAddress(h8, "DirectInput8Create");
-        if (!pfn) {
-            Log("[SELF] DI8: DirectInput8Create not found");
-        } else {
-            IDirectInput8A* pdi8 = NULL;
-            HRESULT hr = pfn(hInst, 0x0800, kIID_IDirectInput8A, (LPVOID*)&pdi8, NULL);
-            Log("[SELF] DI8: DirectInput8Create(0x0800) -> hr=0x%08X pdi8=%p", (unsigned)hr, (void*)pdi8);
-            if (SUCCEEDED(hr) && pdi8) {
-                g_devCount = 0;
-                hr = pdi8->EnumDevices(DI8DEVCLASS_GAMECTRL, DiEnumCb, NULL, DIEDFL_ATTACHEDONLY);
-                Log("[SELF] DI8: EnumDevices(DI8DEVCLASS_GAMECTRL=4, ATTACHEDONLY) -> hr=0x%08X count=%d", (unsigned)hr, g_devCount);
-                LogDevList("DI8", g_devCount);
-                for (int i = 0; i < g_devCount; ++i) {
-                    IDirectInputDevice8A* pdev = NULL;
-                    hr = pdi8->CreateDevice(g_devs[i].inst, &pdev, NULL);
-                    if (SUCCEEDED(hr) && pdev) {
-                        DIDEVCAPS dc; ZeroMemory(&dc, sizeof(dc)); dc.dwSize = sizeof(DIDEVCAPS);
-                        HRESULT hc = pdev->GetCapabilities(&dc);
-                        Log("[SELF] DI8   #%d caps: hr=0x%08X devType=0x%X axes=%u buttons=%u povs=%u flags=0x%X",
-                            i, (unsigned)hc, dc.dwDevType, dc.dwAxes, dc.dwButtons, dc.dwPOVs, dc.dwFlags);
-                        g_objLogged = 0;
-                        HRESULT ho = pdev->EnumObjects(DiObjCb, NULL, DIDFT_ALL);
-                        Log("[SELF] DI8   #%d EnumObjects: hr=0x%08X logged=%d", i, (unsigned)ho, g_objLogged);
-                        pdev->Release();
-                    } else {
-                        Log("[SELF] DI8   #%d CreateDevice -> hr=0x%08X", i, (unsigned)hr);
-                    }
-                }
-                pdi8->Release();
-            }
-        }
+    if (!h8) { Log("[DI8] LoadLibrary(%s) failed err=%lu", path, GetLastError()); return false; }
+    PFN_DirectInput8Create pfn = (PFN_DirectInput8Create)(void*)GetProcAddress(h8, "DirectInput8Create");
+    if (!pfn) { Log("[DI8] DirectInput8Create not found in %s", path); return false; }
+    IDirectInput8A* pdi8 = NULL;
+    HRESULT hr = pfn(GetModuleHandleA(NULL), 0x0800, kIID_IDirectInput8A, (LPVOID*)&pdi8, NULL);
+    Log("[DI8] dinput8 loaded: %s | DirectInput8Create(0x0800, IID_IDirectInput8A) -> hr=0x%08X pdi8=%p", path, (unsigned)hr, (void*)pdi8);
+    if (FAILED(hr) || !pdi8) return false;
+    g_di8 = pdi8;
+    return true;
+}
+
+// open the stick (runs under g_openCs; also called from hooks as a throttled retry)
+static bool TryOpenDevice() {
+    EnterCriticalSection(&g_openCs);
+    g_lastOpenTryTick = GetTickCount();
+    if (g_dev) { LeaveCriticalSection(&g_openCs); return true; }
+    if (!EnsureDi8()) { LeaveCriticalSection(&g_openCs); return false; }
+
+    g_devCount = 0;
+    HRESULT hr = g_di8->EnumDevices(DI8DEVCLASS_GAMECTRL, DiEnumCb, NULL, DIEDFL_ATTACHEDONLY);
+    Log("[DI8] EnumDevices(DI8DEVCLASS_GAMECTRL=4, DIEDFL_ATTACHEDONLY) -> hr=0x%08X count=%d (t=%.1fs)", (unsigned)hr, g_devCount, Elapsed());
+    for (int i = 0; i < g_devCount; ++i) {
+        char gi[64], gp[64];
+        GuidStr(g_devs[i].inst, gi, sizeof(gi));
+        GuidStr(g_devs[i].prod, gp, sizeof(gp));
+        const char* verdict;
+        if (IsRazerDev(g_devs[i])) verdict = "-> SKIP (Razer vendor 0x1532)";
+        else if (IsTargetFF2(g_devs[i])) verdict = "-> PREFERRED (SideWinder FF2 045E:001B / name SideWinder)";
+        else verdict = "-> fallback candidate (non-Razer)";
+        Log("[DI8]   #%d \"%s\" devType=0x%X instGUID={%s} prodGUID={%s} vendor=0x%04X product=0x%04X %s",
+            i, g_devs[i].name, g_devs[i].devType, gi, gp, DevVendor(g_devs[i]), DevProduct(g_devs[i]), verdict);
     }
 
-    // --- legacy DirectInput (the game's own import: DINPUT.dll DirectInputCreateA, version 0x500) ---
-    if (!g_real_DICreateA) {
-        Log("[SELF] DI5: DirectInputCreateA (dinput.dll) not available");
-    } else {
-        IDirectInputA* pdi = NULL;
-        HRESULT hr = g_real_DICreateA(hInst, 0x0500, (LPVOID*)&pdi, NULL);
-        Log("[SELF] DI5: DirectInputCreateA(0x0500) -> hr=0x%08X pdi=%p", (unsigned)hr, (void*)pdi);
-        if (SUCCEEDED(hr) && pdi) {
-            g_devCount = 0;
-            hr = pdi->EnumDevices(4 /* DIDEVTYPE_JOYSTICK (legacy DirectInput 5 value) */, DiEnumCb, NULL, DIEDFL_ATTACHEDONLY);
-            Log("[SELF] DI5: EnumDevices(DIDEVTYPE_JOYSTICK=4, ATTACHEDONLY) -> hr=0x%08X count=%d", (unsigned)hr, g_devCount);
-            LogDevList("DI5", g_devCount);
-            pdi->Release();
+    int sel = PickDevice();
+    if (sel < 0) {
+        Log("[DI8] no usable joystick (list empty or only Razer 0x1532 devices) -> virtual id 0 is NOT advertised (joyGetDevCapsA(id0) returns JOYERR_PARMS)");
+        LeaveCriticalSection(&g_openCs);
+        return false;
+    }
+
+    IDirectInputDevice8A* dev = NULL;
+    hr = g_di8->CreateDevice(g_devs[sel].inst, &dev, NULL);
+    Log("[DI8] SELECTED #%d \"%s\" -> CreateDevice -> hr=0x%08X dev=%p", sel, g_devs[sel].name, (unsigned)hr, (void*)dev);
+    if (FAILED(hr) || !dev) { LeaveCriticalSection(&g_openCs); return false; }
+
+    // cooperative level: NONEXCLUSIVE | BACKGROUND (never exclusive -> XWA's own FF device is untouched)
+    hr = dev->SetCooperativeLevel(NULL, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+    Log("[DI8] SetCooperativeLevel(NULL, DISCL_NONEXCLUSIVE|DISCL_BACKGROUND = 0x%08X) -> hr=0x%08X %s",
+        (unsigned)(DISCL_NONEXCLUSIVE | DISCL_BACKGROUND), (unsigned)hr, SUCCEEDED(hr) ? "OK" : "FAILED");
+    if (FAILED(hr)) {
+        if (EnsureHiddenWindow()) {
+            hr = dev->SetCooperativeLevel(g_hwnd, DISCL_NONEXCLUSIVE | DISCL_BACKGROUND);
+            Log("[DI8] SetCooperativeLevel(hidden hwnd=%p, DISCL_NONEXCLUSIVE|DISCL_BACKGROUND) -> hr=0x%08X %s",
+                (void*)g_hwnd, (unsigned)hr, SUCCEEDED(hr) ? "OK" : "FAILED");
+        }
+    }
+    if (FAILED(hr)) {
+        Log("[DI8] cooperative level could not be set - device released (t=%.1fs)", Elapsed());
+        dev->Release();
+        LeaveCriticalSection(&g_openCs);
+        return false;
+    }
+
+    BuildDataFormat();
+    hr = dev->SetDataFormat(&g_df);
+    Log("[DI8] SetDataFormat(DIJOYSTATE2 layout, dwDataSize=%u, dwNumObjs=%u, DIDF_ABSAXIS) -> hr=0x%08X %s",
+        (unsigned)g_df.dwDataSize, (unsigned)g_df.dwNumObjs, (unsigned)hr, SUCCEEDED(hr) ? "OK" : "FAILED");
+    if (FAILED(hr)) { dev->Release(); LeaveCriticalSection(&g_openCs); return false; }
+
+    g_axisSeen = 0; g_axisRangeOk = 0; g_axisRangeFail = 0;
+    hr = dev->EnumObjects(EnumAxesCb, (LPVOID)dev, DIDFT_AXIS);
+    Log("[DI8] EnumObjects(DIDFT_AXIS) -> hr=0x%08X axes=%d rangeOK=%d rangeFail=%d", (unsigned)hr, g_axisSeen, g_axisRangeOk, g_axisRangeFail);
+    if (g_axisSeen == 0) {
+        Log("[DI8] WARNING: device reports no axis objects - device released");
+        dev->Release();
+        LeaveCriticalSection(&g_openCs);
+        return false;
+    }
+
+    hr = dev->Acquire();
+    InterlockedExchange(&g_lastHr, (LONG)hr);
+    Log("[DI8] Acquire() -> hr=0x%08X (%s) %s", (unsigned)hr, HrName(hr),
+        SUCCEEDED(hr) ? "acquired" : "NOT acquired yet - the reader loop retries Acquire");
+    Log("[DI8] mapping: dwXpos=lX(A1) dwYpos=lY(A2) dwZpos=rglSlider[0](A3 throttle) dwRpos=lRz(A4 twist/rudder) dwUpos=lZ dwVpos=lRx | dwButtons=rgbButtons[0..7] | dwPOV=rgdwPOV[0] (0xFFFF centered)");
+
+    CopyName(g_devName, sizeof(g_devName), g_devs[sel].name, sizeof(g_devs[sel].name));
+    GuidStr(g_devs[sel].inst, g_devInst, sizeof(g_devInst));
+    GuidStr(g_devs[sel].prod, g_devProd, sizeof(g_devProd));
+    g_devSelIdx = sel;
+    g_dev = dev;
+    LeaveCriticalSection(&g_openCs);
+    return true;
+}
+
+// ===========================================================================
+// reading the stick
+// ===========================================================================
+static DWORD ScaleTo16(LONG v) {
+    if (v < 0) {
+        if (v >= -32768) return (DWORD)(v + 32768);      // signed 16-bit full range
+        return 0;
+    }
+    if (v > 65535) {
+        if (v <= 655350) return (DWORD)((long long)v * 65535LL / 655350LL);
+        return 65535;
+    }
+    return (DWORD)v;
+}
+
+static void StoreSnapshot(const DIJOYSTATE2& js) {
+    Snap s; ZeroMemory(&s, sizeof(s));
+    s.valid = true;
+    s.tick = GetTickCount();
+    s.rawLX = js.lX; s.rawLY = js.lY; s.rawLZ = js.lZ;
+    s.rawLRx = js.lRx; s.rawLRy = js.lRy; s.rawLRz = js.lRz;
+    s.rawSl0 = js.rglSlider[0]; s.rawSl1 = js.rglSlider[1];
+    s.rawPov = js.rgdwPOV[0];
+
+    DWORD b = 0;
+    for (int i = 0; i < 8; ++i) if (js.rgbButtons[i] & 0x80) b |= (1u << i);
+    s.buttons = b;
+    s.btnCount = (DWORD)PopCount(b);
+
+    s.x = ScaleTo16(js.lX);              // dwXpos
+    s.y = ScaleTo16(js.lY);              // dwYpos
+    s.z = ScaleTo16(js.rglSlider[0]);    // dwZpos  (throttle lever)
+    s.r = ScaleTo16(js.lRz);             // dwRpos  (twist = rudder)
+    s.u = ScaleTo16(js.lZ);              // dwUpos  (absent on FF2 -> 0)
+    s.v = ScaleTo16(js.lRx);             // dwVpos  (absent on FF2 -> 0)
+
+    DWORD pv = js.rgdwPOV[0];
+    s.pov = (pv == 0xFFFFFFFFu || pv > 35999u) ? 0xFFFFu : pv;   // JOY_POVCENTERED when centered
+
+    EnterCriticalSection(&g_cs);
+    g_snap = s;
+    LeaveCriticalSection(&g_cs);
+    InterlockedIncrement(&g_samples);
+
+    LONG v4[4]; v4[0] = (LONG)s.x; v4[1] = (LONG)s.y; v4[2] = (LONG)s.z; v4[3] = (LONG)s.r;
+    for (int i = 0; i < 4; ++i) {
+        if (v4[i] < g_seenMin[i]) g_seenMin[i] = v4[i];
+        if (v4[i] > g_seenMax[i]) g_seenMax[i] = v4[i];
+    }
+    g_btnSeen |= (LONG)s.buttons;
+}
+
+// one-time listing of the REAL Windows WinMM joystick list (what XWA saw before the bridge)
+static void LogRealWinmm() {
+    HMODULE h = GetModuleHandleA("winmm.dll");
+    if (!h) return;
+    PFN_joyGetNumDevs nd = (PFN_joyGetNumDevs)(void*)GetProcAddress(h, "joyGetNumDevs");
+    PFN_joyGetDevCapsA ca = (PFN_joyGetDevCapsA)(void*)GetProcAddress(h, "joyGetDevCapsA");
+    UINT n = nd ? nd() : 0;
+    Log("[REAL] Windows WinMM list (real, not bridged): joyGetNumDevs()=%u", n);
+    for (UINT i = 0; i < 16; ++i) {
+        JOYCAPSA c; ZeroMemory(&c, sizeof(c));
+        MMRESULT r = ca ? ca(i, &c, sizeof(c)) : MMSYSERR_NODRIVER;
+        if (r == JOYERR_NOERROR) {
+            Log("[REAL]   id=%2u caps OK pname=\"%s\" wMid=0x%04X wPid=0x%04X wCaps=0x%04X wNumButtons=%u (hidden by the bridge)", i, c.szPname, c.wMid, c.wPid, c.wCaps, c.wNumButtons);
+        }
+    }
+    Log("[REAL] (end of real WinMM list)");
+}
+
+static DWORD WINAPI BridgeThread(LPVOID) {
+    Log("[BRIDGE] reader thread started (t=%.1fs)", Elapsed());
+    LogRealWinmm();
+
+    bool firstAttemptDone = false;
+    DWORD lastAcqLog = 0, lastErrLog = 0;
+    for (;;) {
+        if (!g_dev) {
+            bool ok = TryOpenDevice();
+            if (ok) {
+                g_phase = SEL_FOUND;
+                if (!firstAttemptDone) { firstAttemptDone = true; if (g_hSelDone) SetEvent(g_hSelDone); }
+                Log("[BRIDGE] t=%.1fs OPEN -> virtual WinMM joystick id 0 is ON: \"%s\" (instGUID={%s} prodGUID={%s})", Elapsed(), g_devName, g_devInst, g_devProd);
+            } else {
+                if (!firstAttemptDone) { firstAttemptDone = true; g_phase = SEL_NOTFOUND; if (g_hSelDone) SetEvent(g_hSelDone); }
+                Sleep(1500);
+                continue;
+            }
+        }
+
+        HRESULT hr = g_dev->Poll();
+        bool got = false;
+        if (SUCCEEDED(hr)) {
+            DIJOYSTATE2 js; ZeroMemory(&js, sizeof(js));
+            hr = g_dev->GetDeviceState(sizeof(js), &js);
+            if (SUCCEEDED(hr)) { StoreSnapshot(js); got = true; }
+        }
+
+        if (!got) {
+            if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
+                InterlockedIncrement(&g_acquireTry);
+                HRESULT ha = g_dev->Acquire();
+                InterlockedExchange(&g_lastHr, (LONG)ha);
+                if (SUCCEEDED(ha)) {
+                    InterlockedIncrement(&g_acquireOk);
+                    DWORD now = GetTickCount();
+                    if ((DWORD)(now - lastAcqLog) > 3000) {
+                        lastAcqLog = now;
+                        Log("[BRIDGE] t=%.1fs re-Acquire after 0x%08X (%s) -> OK", Elapsed(), (unsigned)hr, HrName(hr));
+                    }
+                } else {
+                    InterlockedIncrement(&g_acquireFails);
+                    DWORD now = GetTickCount();
+                    if ((DWORD)(now - lastAcqLog) > 3000) {
+                        lastAcqLog = now;
+                        Log("[BRIDGE] t=%.1fs Acquire() FAILED hr=0x%08X (%s) tries=%ld fails=%ld - retrying (level is NONEXCLUSIVE|BACKGROUND; XWA FF device may hold the stick meanwhile)",
+                            Elapsed(), (unsigned)ha, HrName(ha), g_acquireTry, g_acquireFails);
+                    }
+                    Sleep(150);
+                }
+            } else {
+                InterlockedIncrement(&g_readErrs);
+                InterlockedExchange(&g_lastHr, (LONG)hr);
+                DWORD now = GetTickCount();
+                if ((DWORD)(now - lastErrLog) > 3000) {
+                    lastErrLog = now;
+                    Log("[BRIDGE] t=%.1fs read error hr=0x%08X (%s) totalErrs=%ld", Elapsed(), (unsigned)hr, HrName(hr), g_readErrs);
+                }
+                if (hr == DIERR_UNPLUGGED) {
+                    EnterCriticalSection(&g_openCs);
+                    if (g_dev) { g_dev->Unacquire(); g_dev->Release(); g_dev = NULL; }
+                    LeaveCriticalSection(&g_openCs);
+                    g_phase = SEL_NOTFOUND;
+                    InterlockedIncrement(&g_reopenCount);
+                    Log("[BRIDGE] t=%.1fs device UNPLUGGED/lost (hr=0x%08X) - released, will re-enumerate every 1.5s", Elapsed(), (unsigned)hr);
+                    Sleep(1000);
+                    continue;
+                }
+                Sleep(100);
+                continue;
+            }
+        }
+        Sleep(8);
+    }
+    return 0;
+}
+
+// ===========================================================================
+// WinMM virtual device: hook helpers
+// ===========================================================================
+static void WaitForSelection(DWORD ms) {
+    if (g_phase == SEL_PENDING && g_hSelDone) WaitForSingleObject(g_hSelDone, ms);
+}
+
+static void EnsureSelectionForHook() {
+    WaitForSelection(2500);
+    if (g_phase == SEL_FOUND) return;
+    DWORD now = GetTickCount();
+    if ((DWORD)(now - g_lastOpenTryTick) >= 1000) {
+        if (TryOpenDevice()) {
+            g_phase = SEL_FOUND;
+            Log("[BRIDGE] t=%.1fs hook-side retry: device opened -> virtual id 0 is ON", Elapsed());
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// game API wrappers (installed into the exe IAT)
-// ---------------------------------------------------------------------------
 static UINT WINAPI Hook_joyGetNumDevs(void) {
-    PFN_joyGetNumDevs orig = g_iatOrig_joyNumDevs ? g_iatOrig_joyNumDevs : g_real_joyNumDevs;
-    UINT r = orig ? orig() : 0;
     LONG n = InterlockedIncrement(&g_cnt_numDevs);
-    g_last_numDevs = r;
-    if (n <= DETAIL_LIMIT) Log("[GAME] t=%.1fs joyGetNumDevs(#%ld) -> %u", Elapsed(), n, r);
-    return r;
+    const UINT V = 16;
+    if (n <= DETAIL_LIMIT) Log("[GAME] t=%.1fs joyGetNumDevs(#%ld) -> %u [virtual: 16 ids, only id 0 answers]", Elapsed(), n, V);
+    return V;
 }
 
 static MMRESULT WINAPI Hook_joyGetDevCapsA(UINT id, LPJOYCAPSA pjc, UINT cb) {
-    PFN_joyGetDevCapsA orig = g_iatOrig_joyCapsA ? g_iatOrig_joyCapsA : g_real_joyCapsA;
-    MMRESULT r = orig ? orig(id, pjc, cb) : MMSYSERR_NODRIVER;
     LONG n = InterlockedIncrement(&g_cnt_caps);
+    MMRESULT r;
+
+    if (id == 0) {
+        EnsureSelectionForHook();
+        if (g_phase == SEL_FOUND && pjc && cb >= sizeof(JOYCAPSA) && !IsBadWritePtr(pjc, sizeof(JOYCAPSA))) {
+            ZeroMemory(pjc, sizeof(JOYCAPSA));
+            pjc->wMid = VJOY_MID;
+            pjc->wPid = VJOY_PID;
+            strcpy_s(pjc->szPname, sizeof(pjc->szPname), VJOY_NAME);
+            pjc->wXmin = 0; pjc->wXmax = 65535;
+            pjc->wYmin = 0; pjc->wYmax = 65535;
+            pjc->wZmin = 0; pjc->wZmax = 65535;
+            pjc->wRmin = 0; pjc->wRmax = 65535;
+            pjc->wUmin = 0; pjc->wUmax = 65535;
+            pjc->wVmin = 0; pjc->wVmax = 65535;
+            pjc->wNumButtons = VJOY_NUMBUTTONS;
+            pjc->wPeriodMin = 10; pjc->wPeriodMax = 1000;
+            pjc->wCaps = JOYCAPS_HASZ | JOYCAPS_HASR | JOYCAPS_HASPOV | JOYCAPS_POV4DIR;
+            pjc->wMaxAxes = VJOY_MAXAXES;
+            pjc->wNumAxes = VJOY_NUMAXES;
+            pjc->wMaxButtons = VJOY_MAXBUTTONS;
+            r = JOYERR_NOERROR;
+        } else {
+            if (g_phase != SEL_FOUND) InterlockedIncrement(&g_deniedNotReady);
+            r = JOYERR_PARMS;
+        }
+    } else {
+        r = JOYERR_PARMS;
+    }
+
     if (id < 16) {
         InterlockedIncrement(&g_capsCalls[id]);
         g_capsLastRet[id] = r;
         if (r == JOYERR_NOERROR) InterlockedIncrement(&g_capsOk[id]);
     }
+
     if (n <= DETAIL_LIMIT) {
-        if (r == JOYERR_NOERROR && pjc && !IsBadReadPtr(pjc, sizeof(JOYCAPSA)) && cb >= sizeof(JOYCAPSA)) {
-            char fl[96], nm[64];
-            CapsFlagStr(pjc->wCaps, fl, sizeof(fl));
-            CopyName(nm, sizeof(nm), pjc->szPname, sizeof(pjc->szPname));
-            Log("[GAME] t=%.1fs joyGetDevCapsA(#%ld) id=%u cb=%u -> %s(%u) pname=\"%s\" wMid=0x%04X wPid=0x%04X wCaps=0x%04X[%s] wNumButtons=%u wMaxAxes=%u wMaxButtons=%u",
-                Elapsed(), n, id, cb, ErrName(r), (unsigned)r, nm, pjc->wMid, pjc->wPid, pjc->wCaps, fl,
-                pjc->wNumButtons, pjc->wMaxAxes, pjc->wMaxButtons);
+        if (r == JOYERR_NOERROR) {
+            char fl[96]; CapsFlagStr(pjc->wCaps, fl, sizeof(fl));
+            Log("[GAME] t=%.1fs joyGetDevCapsA(#%ld) id=%u cb=%u -> JOYERR_NOERROR(0) [virtual] pname=\"%s\" wMid=0x%04X wPid=0x%04X wCaps=0x%04X[%s] wNumButtons=%u wMaxAxes=%u wNumAxes=%u wMaxButtons=%u range 0..65535",
+                Elapsed(), n, id, cb, pjc->szPname, pjc->wMid, pjc->wPid, pjc->wCaps, fl, pjc->wNumButtons, pjc->wMaxAxes, pjc->wNumAxes, pjc->wMaxButtons);
         } else {
-            Log("[GAME] t=%.1fs joyGetDevCapsA(#%ld) id=%u cb=%u -> %s(%u)", Elapsed(), n, id, cb, ErrName(r), (unsigned)r);
+            Log("[GAME] t=%.1fs joyGetDevCapsA(#%ld) id=%u cb=%u -> %s(%u) [virtual: only id 0 exists; phase=%ld]",
+                Elapsed(), n, id, cb, ErrName(r), (unsigned)r, g_phase);
         }
     }
     return r;
 }
 
 static MMRESULT WINAPI Hook_joyGetPosEx(UINT id, LPJOYINFOEX pji) {
-    PFN_joyGetPosEx orig = g_iatOrig_joyPosEx ? g_iatOrig_joyPosEx : g_real_joyPosEx;
-    DWORD flagsIn = 0, sizeIn = 0;
-    if (pji && !IsBadReadPtr(pji, 8)) { sizeIn = pji->dwSize; flagsIn = pji->dwFlags; }
-    MMRESULT r = orig ? orig(id, pji) : MMSYSERR_NODRIVER;
     LONG n = InterlockedIncrement(&g_cnt_posEx);
+
+    if (id != 0) {
+        InterlockedIncrement(&g_posOtherIds);
+        if (id < 16) { InterlockedIncrement(&g_posCalls[id]); g_posLastRet[id] = JOYERR_UNPLUGGED; g_posLastFlags[id] = 0; }
+        if (n <= DETAIL_LIMIT) Log("[GAME] t=%.1fs joyGetPosEx(#%ld) id=%u -> JOYERR_UNPLUGGED(167) [virtual: only id 0 exists]", Elapsed(), n, id);
+        return JOYERR_UNPLUGGED;
+    }
+
+    EnsureSelectionForHook();
+    DWORD sizeIn = 0, flagsIn = 0;
+    MMRESULT r = JOYERR_NOERROR;
+
+    if (pji && !IsBadWritePtr(pji, 8)) { sizeIn = pji->dwSize; flagsIn = pji->dwFlags; }
+
+    if (!pji || IsBadReadPtr(pji, 8)) {
+        r = JOYERR_PARMS;
+    } else if (sizeIn != sizeof(JOYINFOEX)) {
+        r = JOYERR_PARMS;
+    } else if (IsBadWritePtr(pji, sizeof(JOYINFOEX))) {
+        r = JOYERR_PARMS;
+    } else if (g_phase != SEL_FOUND) {
+        InterlockedIncrement(&g_deniedNotReady);
+        r = JOYERR_UNPLUGGED;
+    } else {
+        Snap s; ZeroMemory(&s, sizeof(s));
+        EnterCriticalSection(&g_cs);
+        s = g_snap;
+        LeaveCriticalSection(&g_cs);
+
+        if (s.valid) {
+            pji->dwXpos = s.x;
+            pji->dwYpos = s.y;
+            pji->dwZpos = s.z;
+            pji->dwRpos = s.r;
+            pji->dwUpos = s.u;
+            pji->dwVpos = s.v;
+            pji->dwButtons = s.buttons;
+            pji->dwButtonNumber = s.btnCount;
+            pji->dwPOV = s.pov;
+        } else {
+            // device is open but no sample yet: neutral, centered
+            pji->dwXpos = 32768; pji->dwYpos = 32768; pji->dwZpos = 32768; pji->dwRpos = 32768;
+            pji->dwUpos = 32768; pji->dwVpos = 32768;
+            pji->dwButtons = 0;
+            pji->dwButtonNumber = 0;
+            pji->dwPOV = 0xFFFF;
+            InterlockedIncrement(&g_neutralServed);
+        }
+        pji->dwReserved1 = 0;
+        pji->dwReserved2 = 0;
+        r = JOYERR_NOERROR;
+    }
+
     if (id < 16) {
         InterlockedIncrement(&g_posCalls[id]);
         g_posLastRet[id] = r;
         g_posLastFlags[id] = flagsIn;
         if (r == JOYERR_NOERROR) InterlockedIncrement(&g_posOk[id]);
     }
+
     if (n <= DETAIL_LIMIT) {
-        if (r == JOYERR_NOERROR && pji && !IsBadReadPtr(pji, sizeof(JOYINFOEX)) && sizeIn >= sizeof(JOYINFOEX)) {
+        if (r == JOYERR_NOERROR) {
             char pov[48];
-            Log("[GAME] t=%.1fs joyGetPosEx(#%ld) id=%u dwSize=%u flags=0x%X -> %s(0) X=%u Y=%u Z=%u R=%u U=%u V=%u buttons=0x%08X(%u) btnNo=%u pov=%s raw=%u,%u",
-                Elapsed(), n, id, sizeIn, flagsIn, ErrName(r),
-                pji->dwXpos, pji->dwYpos, pji->dwZpos, pji->dwRpos, pji->dwUpos, pji->dwVpos,
+            Log("[GAME] t=%.1fs joyGetPosEx(#%ld) id=0 dwSize=%u flags=0x%X -> JOYERR_NOERROR(0) [virtual] X=%u Y=%u Z=%u R=%u U=%u V=%u buttons=0x%02X(%u) btnNo=%u pov=%s valid=%d",
+                Elapsed(), n, sizeIn, flagsIn, pji->dwXpos, pji->dwYpos, pji->dwZpos, pji->dwRpos, pji->dwUpos, pji->dwVpos,
                 pji->dwButtons, PopCount(pji->dwButtons), pji->dwButtonNumber, PovStr(pov, sizeof(pov), pji->dwPOV),
-                pji->dwReserved1, pji->dwReserved2);
+                (g_phase == SEL_FOUND) ? 1 : 0);
         } else {
-            Log("[GAME] t=%.1fs joyGetPosEx(#%ld) id=%u dwSize=%u flags=0x%X -> %s(%u)",
-                Elapsed(), n, id, sizeIn, flagsIn, ErrName(r), (unsigned)r);
+            Log("[GAME] t=%.1fs joyGetPosEx(#%ld) id=0 dwSize=%u flags=0x%X -> %s(%u) [phase=%ld]",
+                Elapsed(), n, sizeIn, flagsIn, ErrName(r), (unsigned)r, g_phase);
         }
     }
     return r;
 }
 
 static HRESULT WINAPI Hook_DirectInputCreateA(HINSTANCE hinst, DWORD ver, LPVOID* ppdi, LPUNKNOWN punk) {
-    PFN_DirectInputCreateA orig = g_iatOrig_DICreateA ? g_iatOrig_DICreateA : g_real_DICreateA;
+    PFN_DirectInputCreateA orig = g_iatOrig_DICreateA;
     HRESULT hr = orig ? orig(hinst, ver, ppdi, punk) : E_FAIL;
     LONG n = InterlockedIncrement(&g_cnt_diCreate);
     if (n <= DETAIL_LIMIT) {
-        Log("[GAME] t=%.1fs DirectInputCreateA(#%ld) hinst=%p ver=0x%X ppDI=%p -> hr=0x%08X out_pdi=%p",
+        Log("[GAME] t=%.1fs DirectInputCreateA(#%ld) hinst=%p ver=0x%X ppDI=%p -> hr=0x%08X out_pdi=%p [passthrough - XWA force feedback untouched]",
             Elapsed(), n, (void*)hinst, (unsigned)ver, (void*)ppdi, (unsigned)hr, ppdi ? *ppdi : NULL);
     }
     return hr;
 }
 
-// ---------------------------------------------------------------------------
-// inline hook on XWA joystick enumeration 0x00540D40 (read-only logging)
-// ---------------------------------------------------------------------------
-static int __cdecl Hook_JoyEnum(void) {
-    LONG n = InterlockedIncrement(&g_cnt_enum);
-    Log("[ENUM] t=%.1fs enter (call #%ld)", Elapsed(), n);
-    int ret = g_origJoyEnum ? g_origJoyEnum() : 0;
-    g_lastEnumRet = ret;
-    char gs[256];
-    GlobalsStr(gs, sizeof(gs));
-    Log("[ENUM] t=%.1fs exit ret=%d (call #%ld) | globals after: %s", Elapsed(), ret, n, gs);
-    return ret;
-}
-
-static bool InstallInlineJoyEnumHook() {
-    static const uint8_t kExp[13] = { 0x81, 0xEC, 0xDC, 0x01, 0x00, 0x00, 0x57, 0xFF, 0x15, 0xB4, 0x92, 0x5A, 0x00 };
-    uint8_t* target = (uint8_t*)(uintptr_t)VA_XWA_JOY_ENUM;
-    if (memcmp(target, kExp, sizeof(kExp)) != 0) {
-        Log("[HOOK] inline 0x%08X SKIPPED - prologue mismatch", VA_XWA_JOY_ENUM);
-        return false;
-    }
-    DWORD oldProt = 0;
-    if (!VirtualProtect(g_trampJoyEnum, sizeof(g_trampJoyEnum), PAGE_EXECUTE_READWRITE, &oldProt)) {
-        Log("[HOOK] inline 0x%08X SKIPPED - VirtualProtect(tramp) failed (%lu)", VA_XWA_JOY_ENUM, GetLastError());
-        return false;
-    }
-    memcpy(g_trampJoyEnum, target, sizeof(kExp));
-    g_trampJoyEnum[sizeof(kExp)] = 0xE9;
-    int32_t backRel = (int32_t)((target + sizeof(kExp)) - (g_trampJoyEnum + sizeof(kExp) + 5));
-    memcpy(g_trampJoyEnum + sizeof(kExp) + 1, &backRel, 4);
-    g_origJoyEnum = (JoyEnumFn)(void*)g_trampJoyEnum;
-
-    if (!VirtualProtect(target, sizeof(kExp), PAGE_EXECUTE_READWRITE, &oldProt)) {
-        Log("[HOOK] inline 0x%08X SKIPPED - VirtualProtect(target) failed (%lu)", VA_XWA_JOY_ENUM, GetLastError());
-        return false;
-    }
-    target[0] = 0xE9;
-    int32_t hookRel = (int32_t)((uint8_t*)(void*)&Hook_JoyEnum - (target + 5));
-    memcpy(target + 1, &hookRel, 4);
-    for (size_t i = 5; i < sizeof(kExp); ++i) target[i] = 0x90;
-    VirtualProtect(target, sizeof(kExp), oldProt, &oldProt);
-    FlushInstructionCache(GetCurrentProcess(), target, sizeof(kExp));
-    g_inlineInstalled = 1;
-    Log("[HOOK] inline 0x%08X (XWA joystick enumerate) INSTALLED (stole 13 bytes)", VA_XWA_JOY_ENUM);
-    return true;
-}
-
-// ---------------------------------------------------------------------------
+// ===========================================================================
 // IAT patching
-// ---------------------------------------------------------------------------
+// ===========================================================================
 static bool PatchIatSlot(const char* name, uint32_t va, void* wrapper, void** origOut, const char* modName) {
     uint32_t* slot = (uint32_t*)(uintptr_t)va;
     HMODULE hmod = GetModuleHandleA(modName);
@@ -571,80 +924,51 @@ static bool PatchIatSlot(const char* name, uint32_t va, void* wrapper, void** or
 }
 
 static void InstallIatHooks() {
-    Log("---- IAT wrappers (logging the game's own joystick / DirectInput calls) ----");
-    g_iatHooked_numDevs = PatchIatSlot("joyGetNumDevs", VA_IAT_JOYGETNUMDEVS, (void*)&Hook_joyGetNumDevs,
-                                       (void**)&g_iatOrig_joyNumDevs, "winmm.dll");
-    g_iatHooked_capsA = PatchIatSlot("joyGetDevCapsA", VA_IAT_JOYGETDEVCAPSA, (void*)&Hook_joyGetDevCapsA,
-                                     (void**)&g_iatOrig_joyCapsA, "winmm.dll");
-    g_iatHooked_posEx = PatchIatSlot("joyGetPosEx", VA_IAT_JOYGETPOSEX, (void*)&Hook_joyGetPosEx,
-                                     (void**)&g_iatOrig_joyPosEx, "winmm.dll");
+    Log("---- IAT wrappers (the game's WinMM joystick calls are now answered by the bridge) ----");
+    void* dummy = NULL;
+    g_iatHooked_numDevs = PatchIatSlot("joyGetNumDevs", VA_IAT_JOYGETNUMDEVS, (void*)&Hook_joyGetNumDevs, &dummy, "winmm.dll");
+    g_iatHooked_capsA = PatchIatSlot("joyGetDevCapsA", VA_IAT_JOYGETDEVCAPSA, (void*)&Hook_joyGetDevCapsA, &dummy, "winmm.dll");
+    g_iatHooked_posEx = PatchIatSlot("joyGetPosEx", VA_IAT_JOYGETPOSEX, (void*)&Hook_joyGetPosEx, &dummy, "winmm.dll");
     g_iatHooked_diCreate = PatchIatSlot("DirectInputCreateA", VA_IAT_DINPUT_CREATEA, (void*)&Hook_DirectInputCreateA,
                                         (void**)&g_iatOrig_DICreateA, "dinput.dll");
     Log("[HOOK] note: xwingalliance.exe does NOT import joyGetPos (only joyGetPosEx) - nothing to wrap there");
 }
 
-// ---------------------------------------------------------------------------
+// ===========================================================================
 // 3-second summary
-// ---------------------------------------------------------------------------
+// ===========================================================================
 static void SummaryTick(LONG cycle) {
-    if (!g_real_joyNumDevs || !g_real_joyCapsA || !g_real_joyPosEx) return;
-    // refresh caps mask; resnapshot if the device set changed
-    UINT nd = g_real_joyNumDevs();
-    unsigned mask = 0;
-    for (UINT id = 0; id < 16; ++id) {
-        JOYCAPSA caps; ZeroMemory(&caps, sizeof(caps));
-        if (g_real_joyCapsA(id, &caps, sizeof(JOYCAPSA)) == JOYERR_NOERROR) mask |= (1u << id);
-    }
-    if (mask != g_lastCapsMask) SelfSnapshot("device set changed", true, false);
+    static const char* kPhase[3] = { "PENDING", "FOUND", "NOTFOUND" };
+    LONG ph = g_phase;
+    const char* ps = (ph >= 0 && ph <= 2) ? kPhase[ph] : "?";
 
-    char buf[1400];
+    char buf[1800];
     int o = 0;
     o += sprintf_s(buf + o, sizeof(buf) - o,
-        "[SUM c=%ld t=%.1fs] joyGetNumDevs=%u | GAME calls: numDevs=%ld caps=%ld posEx=%ld diCreateA=%ld enumFn=%ld(lastRet=%d) | hooks: iat=%d%d%d%d inline=%ld",
-        cycle, Elapsed(), nd, g_cnt_numDevs, g_cnt_caps, g_cnt_posEx, g_cnt_diCreate, g_cnt_enum, g_lastEnumRet,
-        g_iatHooked_numDevs ? 1 : 0, g_iatHooked_capsA ? 1 : 0, g_iatHooked_posEx ? 1 : 0, g_iatHooked_diCreate ? 1 : 0,
-        (long)g_inlineInstalled);
+        "[SUM c=%ld t=%.1fs] phase=%s | GAME calls: numDevs=%ld caps=%ld(id0 ok=%ld) posEx=%ld(id0 ok=%ld, otherIds=%ld) diCreateA=%ld | reader: samples=%ld readErrs=%ld acquireTry=%ld ok=%ld fail=%ld lastHr=0x%08X reopen=%ld | device=\"%s\" instGUID={%s}",
+        cycle, Elapsed(), ps, g_cnt_numDevs, g_cnt_caps, g_capsOk[0], g_cnt_posEx, g_posOk[0], g_posOtherIds, g_cnt_diCreate,
+        g_samples, g_readErrs, g_acquireTry, g_acquireOk, g_acquireFails, (unsigned)g_lastHr, g_reopenCount, g_devName, g_devInst);
 
-    // caps by id
-    o += sprintf_s(buf + o, sizeof(buf) - o, " | caps[id:calls/ok]=[");
-    bool first = true;
-    for (int id = 0; id < 16; ++id) {
-        if (g_capsCalls[id]) {
-            o += sprintf_s(buf + o, sizeof(buf) - o, "%s%d:%ld/%ld", first ? "" : " ", id, g_capsCalls[id], g_capsOk[id]);
-            first = false;
-        }
-    }
-    // posEx by id
-    o += sprintf_s(buf + o, sizeof(buf) - o, "] posEx[id:calls/ok:lastRet:flags]=[");
-    first = true;
-    for (int id = 0; id < 16; ++id) {
-        if (g_posCalls[id]) {
-            o += sprintf_s(buf + o, sizeof(buf) - o, "%s%d:%ld/%ld:%ld:0x%X", first ? "" : " ", id,
-                g_posCalls[id], g_posOk[id], g_posLastRet[id], (unsigned)g_posLastFlags[id]);
-            first = false;
-        }
-    }
-    o += sprintf_s(buf + o, sizeof(buf) - o, "]");
-    char gs[256];
-    GlobalsStr(gs, sizeof(gs));
-    o += sprintf_s(buf + o, sizeof(buf) - o, " | globals: %s", gs);
+    char gs[256]; GlobalsStr(gs, sizeof(gs));
+    o += sprintf_s(buf + o, sizeof(buf) - o, " | XWA globals: %s", gs);
+    o += sprintf_s(buf + o, sizeof(buf) - o,
+        " | DI8 seen min..max: X=%ld..%ld Y=%ld..%ld Zthr=%ld..%ld Rrud=%ld..%ld btnSeen=0x%02lX neutral=%ld",
+        g_seenMin[0], g_seenMax[0], g_seenMin[1], g_seenMax[1], g_seenMin[2], g_seenMax[2], g_seenMin[3], g_seenMax[3], (unsigned long)g_btnSeen, g_neutralServed);
     Log("%s", buf);
 
-    // live position lines (every cycle for the first 2 minutes, then every 10th)
     if (Elapsed() < 120.0 || (cycle % 10) == 0) {
-        for (int id = 0; id < 16; ++id) {
-            bool interesting = ((g_lastCapsMask & (1u << id)) != 0) || g_posOk[id] > 0;
-            if (!interesting) continue;
-            JOYINFOEX ji; ZeroMemory(&ji, sizeof(ji));
-            ji.dwSize = sizeof(JOYINFOEX); ji.dwFlags = 0x4CF;
-            MMRESULT rp = g_real_joyPosEx((UINT)id, &ji);
-            if (rp == JOYERR_NOERROR) {
-                char pov[48], head[48];
-                sprintf_s(head, sizeof(head), "(probe t=%.1fs flags=0x4CF) ->", Elapsed());
-                Log("[POS] id=%2u %s X=%u Y=%u Z=%u R=%u U=%u V=%u buttons=0x%08X(%u) pov=%s",
-                    (unsigned)id, head, ji.dwXpos, ji.dwYpos, ji.dwZpos, ji.dwRpos, ji.dwUpos, ji.dwVpos,
-                    ji.dwButtons, PopCount(ji.dwButtons), PovStr(pov, sizeof(pov), ji.dwPOV));
-            }
+        Snap s; ZeroMemory(&s, sizeof(s));
+        EnterCriticalSection(&g_cs);
+        s = g_snap;
+        LeaveCriticalSection(&g_cs);
+        if (!s.valid) {
+            Log("[POS t=%.1fs] no DI8 sample yet (valid=0) - virtual id 0 would answer neutral 32768", Elapsed());
+        } else {
+            DWORD age = GetTickCount() - s.tick;
+            char pov[48];
+            Log("[POS t=%.1fs] virtual id0 -> X=%u Y=%u Z(throttle=slider0)=%u R(rudder=lRz)=%u U=%u V=%u buttons=0x%02X(%u) pov=%s | DI8 raw lX=%ld lY=%ld lRz=%ld slider0=%ld [lZ=%ld lRx=%ld slider1=%ld] rawPOV=0x%lX age=%lums",
+                Elapsed(), s.x, s.y, s.z, s.r, s.u, s.v, s.buttons, s.btnCount, PovStr(pov, sizeof(pov), s.pov),
+                s.rawLX, s.rawLY, s.rawLRz, s.rawSl0, s.rawLZ, s.rawLRx, s.rawSl1, (unsigned long)s.rawPov, (unsigned long)age);
         }
     }
 }
@@ -659,39 +983,9 @@ static DWORD WINAPI SummaryThread(LPVOID) {
     return 0;
 }
 
-// ---------------------------------------------------------------------------
-// startup thread: self snapshots, then wait for SteamStub .text decryption and
-// install the inline hook on the joystick enumeration function
-// ---------------------------------------------------------------------------
-static DWORD WINAPI StartupThread(LPVOID) {
-    Sleep(300);
-    Log("---- probe self test t=%.1fs ----", Elapsed());
-    g_selfPosOkMask = SelfSnapshot("initial", true, true);
-    SelfDInput();
-
-    // wait for SteamStub to decrypt .text (prologue of 0x540D40 appears)
-    static const uint8_t kExp[13] = { 0x81, 0xEC, 0xDC, 0x01, 0x00, 0x00, 0x57, 0xFF, 0x15, 0xB4, 0x92, 0x5A, 0x00 };
-    bool ready = false;
-    for (int i = 0; i < 900; ++i) {   // up to 90 s
-        if (memcmp((const void*)(uintptr_t)VA_XWA_JOY_ENUM, kExp, sizeof(kExp)) == 0) { ready = true; break; }
-        Sleep(100);
-    }
-    if (!ready) {
-        Log("[HOOK] timeout waiting for decrypted .text - inline hook NOT installed (IAT wrappers still active)");
-        return 0;
-    }
-    Log("[HOOK] decrypted .text detected at t=%.1fs", Elapsed());
-    InstallInlineJoyEnumHook();
-
-    char gs[256];
-    GlobalsStr(gs, sizeof(gs));
-    Log("[STATE] t=%.1fs after hook install: %s", Elapsed(), gs);
-    return 0;
-}
-
-// ---------------------------------------------------------------------------
+// ===========================================================================
 // DirectSound proxy exports (pure forwarding to the system dsound.dll)
-// ---------------------------------------------------------------------------
+// ===========================================================================
 static void LoadSystemDSound() {
     if (g_ds) return;
     char path[MAX_PATH] = {0};
@@ -711,7 +1005,6 @@ static void LoadSystemDSound() {
 
 static void EnsureDS() {
     if (!g_ds) LoadSystemDSound();
-    InterlockedExchange(&g_dsCalled, 1);
 }
 
 extern "C" {
@@ -724,47 +1017,39 @@ extern "C" {
     __declspec(naked) void __stdcall Proxy_DirectSoundCaptureEnumW() { __asm { pushfd } __asm { pushad } __asm { call EnsureDS } __asm { popad } __asm { popfd } __asm { jmp g_fn_DirectSoundCaptureEnumW } }
 }
 
-static void ResolveRealFunctions() {
-    HMODULE hWinmm = GetModuleHandleA("winmm.dll");
-    if (hWinmm) {
-        g_real_joyNumDevs = (PFN_joyGetNumDevs)(void*)GetProcAddress(hWinmm, "joyGetNumDevs");
-        g_real_joyCapsA = (PFN_joyGetDevCapsA)(void*)GetProcAddress(hWinmm, "joyGetDevCapsA");
-        g_real_joyPosEx = (PFN_joyGetPosEx)(void*)GetProcAddress(hWinmm, "joyGetPosEx");
-    }
-    HMODULE hDinput = GetModuleHandleA("dinput.dll");
-    if (hDinput) g_real_DICreateA = (PFN_DirectInputCreateA)(void*)GetProcAddress(hDinput, "DirectInputCreateA");
-    Log("[INIT] real winmm: numDevs=%p capsA=%p posEx=%p | dinput!DirectInputCreateA=%p",
-        (void*)g_real_joyNumDevs, (void*)g_real_joyCapsA, (void*)g_real_joyPosEx, (void*)g_real_DICreateA);
-}
-
 BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         g_t0 = GetTickCount();
         InitializeCriticalSection(&g_cs);
         g_csInit = true;
+        InitializeCriticalSection(&g_openCs);
+        g_hSelDone = CreateEventA(NULL, TRUE, FALSE, NULL);
         fopen_s(&g_log, "xwa_joy_log.txt", "w");
         GetModuleFileNameA(NULL, g_exePath, MAX_PATH);
 
         SYSTEMTIME st; GetLocalTime(&st);
-        Log("=== XWA joystick diagnostic probe %s (dsound.dll proxy, diagnostic only - input behaviour unchanged) ===", LOG_VER);
+        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): DirectInput8 SideWinder -> virtual WinMM joystick id 0 ===", LOG_VER);
         Log("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
-        Log("# XWA joystick path (static analysis of decrypted dump): WinMM joyGetNumDevs/joyGetDevCapsA/joyGetPosEx");
-        Log("#   (0x540D40 enumerate -> up to 2 slots 0x9F688C/0x9F6890; 0x50BAxx poll joyGetPosEx flags 0x4CF)");
-        Log("#   DirectInputCreateA is imported but only used for force feedback (not joystick input).");
-        Log("#   joyGetPos is NOT imported by xwingalliance.exe (only joyGetPosEx).");
-        Log("# [SELF] = probe's own direct API calls; [GAME] = the game's own calls through our IAT wrapper;");
-        Log("# [ENUM] = XWA 0x540D40 enumeration function; [SUM]/[POS] = 3-second summary and live positions.");
+        Log("# The game's WinMM joystick calls are ANSWERED BY THIS BRIDGE (v3 was diagnostic only):");
+        Log("#   joyGetNumDevs()      -> 16        (only id 0 succeeds, so XWA accepts just the virtual stick)");
+        Log("#   joyGetDevCapsA(id=0) -> virtual \"%s\" wMid=0x%04X wPid=0x%04X, 4 axes 0..65535, 8 buttons, POV (HASZ|HASR|HASPOV|POV4DIR)", VJOY_NAME, VJOY_MID, VJOY_PID);
+        Log("#   joyGetDevCapsA(id>0) -> JOYERR_PARMS      (Razer Huntsman/Tartarus virtual pads are hidden)");
+        Log("#   joyGetPosEx(id=0)    -> live values read from the real stick through DirectInput8 (NONEXCLUSIVE|BACKGROUND)");
+        Log("#   joyGetPosEx(id>0)    -> JOYERR_UNPLUGGED");
+        Log("#   DirectInputCreateA   -> passed straight through to dinput.dll (XWA force feedback untouched)");
+        Log("# mapping WinMM JOYINFOEX <- DIJOYSTATE2: dwXpos=lX | dwYpos=lY | dwZpos=rglSlider[0](throttle) | dwRpos=lRz(twist=rudder)");
+        Log("#   dwUpos=lZ, dwVpos=lRx (unused) | dwButtons=rgbButtons[0..7] bits0..7 | dwPOV=rgdwPOV[0] (0xFFFF centered)");
+        Log("# [DI8]=bridge's DirectInput8 device  [GAME]=the game's calls as answered  [REAL]=real WinMM list  [SUM]/[POS]=3-second summary / live values");
 
         LoadSystemDSound();
-        ResolveRealFunctions();
         InstallIatHooks();
 
-        CreateThread(NULL, 0, StartupThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, BridgeThread, NULL, 0, NULL);
         CreateThread(NULL, 0, SummaryThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
         if (g_log) {
-            Log("=== probe detaching (t=%.1fs) ===", Elapsed());
+            Log("=== bridge detaching (t=%.1fs) ===", Elapsed());
             if (g_csInit) EnterCriticalSection(&g_cs);
             fclose(g_log); g_log = NULL;
             if (g_csInit) LeaveCriticalSection(&g_cs);
