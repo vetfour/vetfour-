@@ -1,4 +1,19 @@
 // ============================================================================
+// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v5
+// dsound.dll proxy (x86)
+//
+// v5 = v4 FF2 joystick bridge (100% unchanged: joyGetNumDevs / joyGetDevCapsA /
+//      joyGetPosEx virtual id 0 "SideWinder FF2 (Bridge)", DirectInput8 reader,
+//      DirectInputCreateA passthrough for force feedback, xwa_joy_log.txt)
+//      + FRONT-END KOREAN TEXT OUTPUT:
+//        FE 0x557310, FEL 0x5575A0, FEL6 0x557910, FEP 0x557B10 hooks
+//        dictionary xwa_korean_dict.tsv (external, UTF-8 EN<TAB>KO)
+//        GDI 1-bit Korean glyph mask -> 16-bpp RGB565 surface [0x9F60D4]
+//        log: xwa_text_log.txt ([HIT_FE]/[HIT_FEL]/[HIT_FEL6]/[HIT_FEP], [MISS_*], [TSUM])
+//      Any miss / abnormal surface falls through to the original English text.
+// ============================================================================
+
+// ============================================================================
 // X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - JOYSTICK BRIDGE v4
 // dsound.dll proxy (x86)
 //
@@ -58,6 +73,12 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
+#include <string>
+#include <vector>
+#include <unordered_map>
+#include <utility>
+
+#pragma comment(lib, "gdi32.lib")
 
 // MSVC's dinput.h hides DIDFT_OPTIONAL (it is used by the official c_dfDIJoystick2 data format)
 #ifndef DIDFT_OPTIONAL
@@ -82,7 +103,7 @@
 #define VA_JOY_NUMBUTTONS     0x009F689Au   // byte[2]   slot number of buttons
 #define VA_JOY_MAIN_INDEX     0x009F691Eu   // byte      main controller index
 
-#define LOG_VER               "v4"
+#define LOG_VER               "v5"
 #define DETAIL_LIMIT          48            // detailed [GAME] lines per API
 
 // ---- virtual joystick identity (id 0) -------------------------------------
@@ -1003,6 +1024,727 @@ static DWORD WINAPI SummaryThread(LPVOID) {
 }
 
 // ===========================================================================
+// v5: FRONT-END KOREAN TEXT OUTPUT (FE / FEL / FEL6 / FEP)
+//
+// Hook targets (decrypted .text, image base 0x00400000 - verified in v2):
+//   FE   0x00557310  DrawText(font, s, x, y, color)                       303 callers
+//   FEL  0x005575A0  UILabel(font, s, const RECT*, color)                 173 callers
+//   FEL6 0x00557910  Label6(font, s, const RECT*, centerH, centerV, color) 24 callers
+//   FEP  0x00557B10  DrawParagraph(font, s, const RECT*, color, a5, a6, start, end)
+//
+// What the disassembly of those functions and the glyph blitter 0x00535F60
+// established (see XWA_HOOK_MAP.md):
+//   * font struct = dword[0x009FBC69 + font*4] (0x60B-byte TIMESnn.ABP image)
+//       +0x404 byte[256] glyph height (f10=14, f12=16, f15=18, f20=24)
+//       +0x504 byte[256] advance width
+//   * the front-end surface written by the blitter:
+//       base  = *(DWORD*)0x009F60D4  (locked surface pixels)
+//       pitch = *(DWORD*)0x009F6FFA  (bytes per scanline, set in 0x53EF80)
+//       bpp   = *(DWORD*)0x009F700A  (8 / 16 / 32 -> 16 is the RGB565 path)
+//     The 16-bpp path stores the low WORD of the color argument per pixel:
+//     65535=0xFFFF white, 65504=0xFFE0 yellow, 25631=0x641F sky, 2016=0x07E0 green,
+//     40479=0x9E1F gold  -> 16-bit RGB565 exactly as seen in the v2 log.
+//   * before the blit the four functions do:
+//       if (color != 0 && *(DWORD*)0x009FC069 != 0) color = 0x55D3B0(color);
+//     (0x55D3B0 = brightness/fade scaler with its own u16 cache at 0x9FC071)
+//   * control bytes: 0x01 = argument color, 0x02..0x07 = color table 0x9F7EF3,
+//     0x0A / '$' = line break (FEP wraps words inside its RECT)
+//
+// v5 behaviour:
+//   * dictionary xwa_korean_dict.tsv (UTF-8, EN<TAB>KO) loaded from the game
+//     folder; the string is looked up raw first, then on a clean key (control
+//     bytes dropped, runs of spaces collapsed, ends trimmed).
+//   * a hit is rendered with GDI (CreateFontW/TextOutW, 1-bit NONANTIALIASED
+//     Gulim for px<=16, Malgun Gothic bold above) into an 8-bit mask and blitted
+//     straight into the 16-bpp RGB565 surface with the original color, the same
+//     fade conversion and screen/RECT clipping.
+//   * '$' is a line break for all four; FEP word-wraps inside its RECT.
+//   * any miss, non-16bpp surface, bad pointer or out-of-range geometry falls
+//     straight through to the original function (English output stays intact).
+//   * log xwa_text_log.txt: [DICT], [SURF], [HOOK], [HIT_FE/FEL/FEL6/FEP],
+//     [MISS_...] (capped) and a [TSUM] summary every 5 s.
+// ===========================================================================
+#define VA_FE_DRAWTEXT   0x00557310u
+#define VA_FE_UILABEL    0x005575A0u
+#define VA_FE_LABEL6     0x00557910u
+#define VA_FE_PARAGRAPH  0x00557B10u
+#define VA_FE_FONTTABLE  0x009FBC69u
+#define VA_FE_SURFACE    0x009F60D4u
+#define VA_FE_PITCH      0x009F6FFAu
+#define VA_FE_BPP        0x009F700Au
+#define VA_FE_FADE_NOW   0x009FC069u
+#define VA_FE_FADE_MAX   0x009FC06Du
+#define VA_COLOR_CONVERT 0x0055D3B0u
+
+#define TSCR_W           640
+#define TSCR_H           480
+#define TEXTLOG_FN       "xwa_text_log.txt"
+#define KODICT_FN        "xwa_korean_dict.tsv"
+
+typedef int (__cdecl *FeDrawTextFn)(int font, const char* s, int x, int y, unsigned int color);
+typedef int (__cdecl *FeUiLabelFn)(int font, const char* s, const RECT* rc, unsigned int color);
+typedef int (__cdecl *FeLabel6Fn)(int font, const char* s, const RECT* rc, int a4, int a5, unsigned int color);
+typedef int (__cdecl *FeParagraphFn)(int font, const char* s, const RECT* rc, unsigned int color, int a5, int a6, int start, int end);
+typedef uint32_t (__cdecl *ColorConvertFn)(uint32_t color);
+
+static FILE* g_tlog = NULL;
+static CRITICAL_SECTION g_tcs;
+static bool g_tcsInit = false;
+static volatile LONG g_textReady = 0;
+
+static FeDrawTextFn   g_origFeDrawText = NULL;
+static FeUiLabelFn    g_origFeUiLabel = NULL;
+static FeLabel6Fn     g_origFeLabel6 = NULL;
+static FeParagraphFn  g_origFeParagraph = NULL;
+static uint8_t g_trampFeDrawText[32];
+static uint8_t g_trampFeUiLabel[32];
+static uint8_t g_trampFeLabel6[32];
+static uint8_t g_trampFeParagraph[32];
+
+static const char* kTag[4] = { "FE", "FEL", "FEL6", "FEP" };
+static volatile LONG g_tcalls[4] = { 0, 0, 0, 0 };
+static volatile LONG g_thits[4] = { 0, 0, 0, 0 };
+static volatile LONG g_tmisses[4] = { 0, 0, 0, 0 };
+
+static void TLog(const char* fmt, ...) {
+    if (!g_tlog) return;
+    if (g_tcsInit) EnterCriticalSection(&g_tcs);
+    va_list ap; va_start(ap, fmt);
+    vfprintf(g_tlog, fmt, ap);
+    va_end(ap);
+    fputc('\n', g_tlog);
+    fflush(g_tlog);
+    if (g_tcsInit) LeaveCriticalSection(&g_tcs);
+}
+
+// ---------------------------------------------------------------- small helpers
+static bool SafeStr(const char* s) {
+    if (!s || (uintptr_t)s < 0x10000u) return false;
+    if (IsBadStringPtrA(s, 2048)) return false;
+    return *s != 0;
+}
+
+static bool SafeRect(const RECT* rc, bool needArea) {
+    if (!rc || IsBadReadPtr(rc, sizeof(RECT))) return false;
+    if (rc->right < rc->left || rc->bottom < rc->top) return false;
+    if (needArea && (rc->right <= rc->left || rc->bottom <= rc->top)) return false;
+    if (rc->left < -64 || rc->top < -64 || rc->right > 1024 || rc->bottom > 1024) return false;
+    return true;
+}
+
+static std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return "";
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), NULL, 0, NULL, NULL);
+    if (n <= 0) return "";
+    std::string o((size_t)n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &o[0], n, NULL, NULL);
+    return o;
+}
+
+static std::wstring Utf8ToWide(const std::string& u) {
+    if (u.empty()) return L"";
+    int n = MultiByteToWideChar(CP_UTF8, 0, u.c_str(), (int)u.size(), NULL, 0);
+    if (n <= 0) return L"";
+    std::wstring w((size_t)n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, u.c_str(), (int)u.size(), &w[0], n);
+    return w;
+}
+
+static bool HasHangulW(const std::wstring& w) {
+    for (size_t i = 0; i < w.size(); ++i) {
+        wchar_t c = w[i];
+        if ((c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x3131 && c <= 0x318E)) return true;
+    }
+    return false;
+}
+
+static void EscapeForLog(const char* s, char* out, size_t outSz) {
+    size_t o = 0;
+    if (!outSz) return;
+    if (!s) { out[0] = 0; return; }
+    static const char* hx = "0123456789ABCDEF";
+    for (size_t i = 0; s[i] && o + 5 < outSz; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = (char)c; }
+        else if (c >= 0x20 && c < 0x7F) out[o++] = (char)c;
+        else { out[o++] = '\\'; out[o++] = 'x'; out[o++] = hx[(c >> 4) & 15]; out[o++] = hx[c & 15]; }
+    }
+    out[o] = 0;
+}
+
+static bool IsRangeWritable(const void* p, size_t len) {
+    const uint8_t* cur = (const uint8_t*)p;
+    const uint8_t* end = cur + len;
+    if (!cur || len == 0) return false;
+    while (cur < end) {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (!VirtualQuery(cur, &mbi, sizeof(mbi))) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
+        DWORD prot = mbi.Protect & 0xFF;
+        if (!(prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
+              prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY)) return false;
+        const uint8_t* next = (const uint8_t*)mbi.BaseAddress + mbi.RegionSize;
+        if (next <= cur) return false;
+        cur = next;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- dictionary
+static std::unordered_map<std::string, std::wstring> g_dict;
+static int g_dictCount = 0;
+static bool g_dictLoaded = false;
+static std::unordered_map<std::string, int> g_hitSeen;
+static std::unordered_map<std::string, int> g_missSeen;
+static int g_missLogged[4] = { 0, 0, 0, 0 };
+
+static void LoadDictionary() {
+    g_dict.clear();
+    g_dictCount = 0;
+    g_dictLoaded = false;
+    FILE* f = NULL;
+    fopen_s(&f, KODICT_FN, "rb");
+    if (!f) {
+        TLog("[DICT] %s not found - Korean text disabled (all text stays English)", KODICT_FN);
+        return;
+    }
+    char line[4096];
+    bool first = true;
+    while (fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        if (first && s.size() >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF)
+            s = s.substr(3);
+        first = false;
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
+        if (s.empty() || s[0] == '#') continue;
+        size_t tab = s.find('\t');
+        if (tab == std::string::npos) continue;
+        std::string en = s.substr(0, tab);
+        std::string ko = s.substr(tab + 1);
+        if (en.empty() || ko.empty()) continue;
+        std::wstring w = Utf8ToWide(ko);
+        if (w.empty()) continue;
+        g_dict[en] = w;
+        ++g_dictCount;
+    }
+    fclose(f);
+    g_dictLoaded = g_dictCount > 0;
+    TLog("[DICT] loaded %d entries from %s", g_dictCount, KODICT_FN);
+}
+
+// clean lookup key: drop 0xFE xx pairs and control bytes (colour tags 0x01..0x07),
+// collapse space runs, trim both ends. '$' and printable ASCII stay.
+static void CleanKey(const char* s, std::string* out) {
+    out->clear();
+    if (!s) return;
+    bool lastSpace = true;
+    for (size_t i = 0; s[i]; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == 0xFE) { if (s[i + 1]) ++i; continue; }
+        if (c < 0x20 || c == 0x7F) continue;
+        if (c == ' ') {
+            if (!lastSpace) { out->push_back(' '); lastSpace = true; }
+            continue;
+        }
+        out->push_back((char)c);
+        lastSpace = false;
+    }
+    while (!out->empty() && out->back() == ' ') out->pop_back();
+}
+
+static const std::wstring* LookupKo(const char* s, std::string* keyOut) {
+    if (!s || !*s || g_dict.empty()) return NULL;
+    std::string raw(s);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
+    if (!raw.empty()) {
+        std::unordered_map<std::string, std::wstring>::iterator it = g_dict.find(raw);
+        if (it != g_dict.end() && HasHangulW(it->second)) { if (keyOut) *keyOut = raw; return &it->second; }
+    }
+    std::string k;
+    CleanKey(s, &k);
+    if (!k.empty()) {
+        std::unordered_map<std::string, std::wstring>::iterator jt = g_dict.find(k);
+        if (jt != g_dict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = k; return &jt->second; }
+    }
+    return NULL;
+}
+
+// ---------------------------------------------------------------- GDI text block cache
+struct KoBlock {
+    int w;          // bitmap width  (textW + 2)
+    int h;          // bitmap height (lines * linePitch)
+    int textW;      // widest line in pixels
+    int px;
+    int bold;
+    std::vector<uint8_t> mask;   // 0 or 255 per pixel
+};
+
+static HDC g_kodc = NULL;
+static HFONT g_kofont[40][2];
+static bool g_kofontInit = false;
+static std::unordered_map<std::wstring, KoBlock> g_blocks;
+static bool g_surfLogged = false;
+
+static HFONT GetKoFont(int px, int bold) {
+    if (px < 8) px = 8;
+    if (px > 36) px = 36;
+    if (!g_kodc) g_kodc = CreateCompatibleDC(NULL);
+    if (!g_kodc) return NULL;
+    if (!g_kofontInit) { ZeroMemory(g_kofont, sizeof(g_kofont)); g_kofontInit = true; }
+    if (!g_kofont[px][bold]) {
+        int weight = bold ? FW_BOLD : FW_NORMAL;
+        const wchar_t* face = (px > 16) ? L"Malgun Gothic" : L"Gulim";
+        g_kofont[px][bold] = CreateFontW(
+            -px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
+            HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            NONANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+    }
+    return g_kofont[px][bold];
+}
+
+static int MeasureStr(HDC dc, const std::wstring& w) {
+    if (w.empty()) return 0;
+    SIZE sz; sz.cx = 0; sz.cy = 0;
+    if (!GetTextExtentPoint32W(dc, w.c_str(), (int)w.size(), &sz)) return 0;
+    return sz.cx;
+}
+
+static void WrapPara(HDC dc, const std::wstring& para, int wrapW, std::vector<std::wstring>* lines) {
+    // split on spaces, greedy fill
+    if (para.empty()) { lines->push_back(L""); return; }
+    std::wstring cur;
+    size_t i = 0;
+    bool any = false;
+    while (i < para.size()) {
+        size_t j = i;
+        while (j < para.size() && para[j] != L' ') ++j;
+        std::wstring word = para.substr(i, j - i);
+        if (!word.empty()) {
+            any = true;
+            std::wstring cand = cur.empty() ? word : (cur + L" " + word);
+            if (MeasureStr(dc, cand) <= wrapW || cur.empty()) cur = cand;
+            else { lines->push_back(cur); cur = word; }
+        }
+        i = j;
+        while (i < para.size() && para[i] == L' ') ++i;
+    }
+    if (!cur.empty()) lines->push_back(cur);
+    else if (!any) lines->push_back(L"");
+}
+
+static const KoBlock* GetBlock(const std::wstring& ko, int px, int bold, int wrapW, bool centerLines, int linePitch) {
+    if (ko.empty() || px < 8 || px > 36) return NULL;
+    if (linePitch < 8 || linePitch > 48) linePitch = px;
+    wchar_t pre[64];
+    swprintf_s(pre, 64, L"%d,%d,%d,%d,%d,", px, bold, wrapW, centerLines ? 1 : 0, linePitch);
+    std::wstring key(pre);
+    key += ko;
+    std::unordered_map<std::wstring, KoBlock>::iterator it = g_blocks.find(key);
+    if (it != g_blocks.end()) return &it->second;
+    if (g_blocks.size() > 600) g_blocks.clear();
+
+    if (!g_kodc) g_kodc = CreateCompatibleDC(NULL);
+    if (!g_kodc) return NULL;
+    HFONT hf = GetKoFont(px, bold);
+    if (!hf) return NULL;
+    HGDIOBJ oldF = SelectObject(g_kodc, hf);
+
+    // split into paragraphs on '$' and '\n'
+    std::vector<std::wstring> paras;
+    {
+        std::wstring cur;
+        for (size_t i = 0; i < ko.size(); ++i) {
+            wchar_t c = ko[i];
+            if (c == L'$' || c == L'\n') { paras.push_back(cur); cur.clear(); }
+            else if (c != L'\r') cur.push_back(c);
+        }
+        paras.push_back(cur);
+    }
+
+    std::vector<std::wstring> lines;
+    for (size_t p = 0; p < paras.size(); ++p) {
+        if (wrapW > 0) WrapPara(g_kodc, paras[p], wrapW, &lines);
+        else lines.push_back(paras[p]);
+    }
+    if (lines.empty()) { SelectObject(g_kodc, oldF); return NULL; }
+
+    // trim spaces per line and measure
+    int maxW = 0;
+    for (size_t l = 0; l < lines.size(); ++l) {
+        std::wstring& s = lines[l];
+        while (!s.empty() && s.back() == L' ') s.pop_back();
+        size_t lead = 0; while (lead < s.size() && s[lead] == L' ') ++lead;
+        if (lead) s.erase(0, lead);
+        int ww = MeasureStr(g_kodc, s);
+        if (ww > maxW) maxW = ww;
+    }
+
+    int blockW = maxW + 2;
+    int blockH = (int)lines.size() * linePitch;
+    if (blockW < 4) blockW = 4;
+    if (blockW > 2048 || blockH > 1200) { SelectObject(g_kodc, oldF); return NULL; }
+
+    BITMAPINFO bmi;
+    ZeroMemory(&bmi, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = blockW;
+    bmi.bmiHeader.biHeight = -blockH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    uint32_t* pixels = NULL;
+    HBITMAP hbm = CreateDIBSection(g_kodc, &bmi, DIB_RGB_COLORS, (void**)&pixels, NULL, 0);
+    if (!hbm || !pixels) {
+        SelectObject(g_kodc, oldF);
+        if (hbm) DeleteObject(hbm);
+        return NULL;
+    }
+    HGDIOBJ oldB = SelectObject(g_kodc, hbm);
+    memset(pixels, 0, (size_t)blockW * (size_t)blockH * 4);
+    SetBkMode(g_kodc, TRANSPARENT);
+    SetTextColor(g_kodc, RGB(255, 255, 255));
+    for (size_t l = 0; l < lines.size(); ++l) {
+        if (lines[l].empty()) continue;
+        int lw = MeasureStr(g_kodc, lines[l]);
+        int xoff = centerLines ? ((blockW - lw) / 2) : 0;
+        if (xoff < 0) xoff = 0;
+        TextOutW(g_kodc, xoff, (int)l * linePitch, lines[l].c_str(), (int)lines[l].size());
+    }
+    GdiFlush();
+
+    KoBlock b;
+    b.w = blockW; b.h = blockH; b.textW = maxW; b.px = px; b.bold = bold;
+    b.mask.resize((size_t)blockW * (size_t)blockH);
+    for (int y = 0; y < blockH; ++y) {
+        const uint32_t* row = pixels + (size_t)y * blockW;
+        for (int x = 0; x < blockW; ++x) {
+            uint8_t v = (uint8_t)(row[x] & 0xFF);
+            b.mask[(size_t)y * blockW + x] = (v >= 0x66) ? 255 : 0;
+        }
+    }
+    SelectObject(g_kodc, oldB);
+    SelectObject(g_kodc, oldF);
+    DeleteObject(hbm);
+
+    std::pair<std::unordered_map<std::wstring, KoBlock>::iterator, bool> ins = g_blocks.emplace(key, std::move(b));
+    return &ins.first->second;
+}
+
+// shrink the pixel size until the widest line fits maxW (min 8 px)
+static const KoBlock* GetBlockFit(const std::wstring& ko, int px0, int maxW, bool centerLines, int linePitch, int* pxOut) {
+    int px = px0;
+    if (px < 8) px = 8;
+    for (;;) {
+        int bold = (px > 16) ? 1 : 0;
+        const KoBlock* b = GetBlock(ko, px, bold, 0, centerLines, linePitch);
+        if (!b) return NULL;
+        if (maxW <= 0 || b->textW <= maxW || px <= 8) {
+            if (pxOut) *pxOut = px;
+            return b;
+        }
+        --px;
+    }
+}
+
+static int FeFontHeight(int font) {
+    if (font < 0 || font > 255) return 16;
+    uint32_t fs = *(const uint32_t*)(uintptr_t)(VA_FE_FONTTABLE + (uint32_t)font * 4u);
+    if (fs < 0x10000u) return 16;
+    if (IsBadReadPtr((const void*)(uintptr_t)fs, 0x60C)) return 16;
+    int h = (int)*(const uint8_t*)(uintptr_t)(fs + 0x404u);
+    if (h < 8 || h > 32) return 16;
+    return h;
+}
+
+static int PxFromH(int h) {
+    int px = (h * 88 + 50) / 100;
+    if (px < 9) px = 9;
+    if (px > 32) px = 32;
+    return px;
+}
+
+static inline uint16_t Blend565(uint16_t d, uint16_t s, uint32_t a) {
+    if (a >= 240) return s;
+    if (a <= 12) return d;
+    uint32_t dr = (d >> 11) & 31, dg = (d >> 5) & 63, db = d & 31;
+    uint32_t sr = (s >> 11) & 31, sg = (s >> 5) & 63, sb = s & 31;
+    uint32_t r = (dr * (255 - a) + sr * a + 127) / 255;
+    uint32_t g = (dg * (255 - a) + sg * a + 127) / 255;
+    uint32_t b = (db * (255 - a) + sb * a + 127) / 255;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+// blit an 8-bit mask into the 16-bpp RGB565 front-end surface
+static bool DrawBlockAt(const KoBlock* b, int x, int y, unsigned int colorArg, int clipL, int clipT, int clipR, int clipB) {
+    if (!b) return false;
+    uint32_t bpp = *(const uint32_t*)(uintptr_t)VA_FE_BPP;
+    if (bpp != 16) {
+        static bool onceBpp = false;
+        if (!onceBpp) { onceBpp = true; TLog("[SURF] bpp=%u not 16 - Korean blit skipped (fallback to English)", bpp); }
+        return false;
+    }
+    uint32_t pitch = *(const uint32_t*)(uintptr_t)VA_FE_PITCH;
+    uint8_t* surface = *(uint8_t**)(uintptr_t)VA_FE_SURFACE;
+    if (!surface || (uintptr_t)surface < 0x10000u) return false;
+    if (pitch < TSCR_W * 2 || pitch > 4096) return false;
+    if (!IsRangeWritable(surface, (size_t)pitch * TSCR_H)) return false;
+
+    uint32_t color = colorArg & 0xFFFFu;
+    if (color == 0) return false;
+    uint32_t fadeNow = *(const uint32_t*)(uintptr_t)VA_FE_FADE_NOW;
+    uint32_t fadeMax = *(const uint32_t*)(uintptr_t)VA_FE_FADE_MAX;
+    if (fadeNow != 0 && fadeMax != 0) {
+        ColorConvertFn conv = (ColorConvertFn)(uintptr_t)VA_COLOR_CONVERT;
+        uint32_t c2 = conv(color);
+        if (c2) color = c2 & 0xFFFFu;
+    }
+    if (!g_surfLogged) {
+        g_surfLogged = true;
+        TLog("[SURF] surface=%p pitch=%u bpp=%u fadeNow=%u fadeMax=%u (16bpp RGB565)", (void*)surface, pitch, bpp, fadeNow, fadeMax);
+    }
+
+    if (clipL < 0) clipL = 0;
+    if (clipT < 0) clipT = 0;
+    if (clipR > TSCR_W) clipR = TSCR_W;
+    if (clipB > TSCR_H) clipB = TSCR_H;
+    if (clipR <= clipL || clipB <= clipT) return false;
+
+    for (int by = 0; by < b->h; ++by) {
+        int dy = y + by;
+        if (dy < clipT || dy >= clipB) continue;
+        uint16_t* row = (uint16_t*)(surface + (size_t)dy * pitch);
+        const uint8_t* mr = &b->mask[(size_t)by * b->w];
+        for (int bx = 0; bx < b->w; ++bx) {
+            uint8_t a = mr[bx];
+            if (!a) continue;
+            int dx = x + bx;
+            if (dx < clipL || dx >= clipR) continue;
+            if (a >= 240) row[dx] = (uint16_t)color;
+            else row[dx] = Blend565(row[dx], (uint16_t)color, a);
+        }
+    }
+    return true;
+}
+
+static void LogHitOnce(int tag, const std::string& key, const std::wstring& ko, int x, int y, int font, unsigned int color, int h, int px) {
+    if (g_hitSeen.size() > 800) return;
+    std::string id = std::string(kTag[tag]) + "|" + key;
+    if (g_hitSeen.find(id) != g_hitSeen.end()) return;
+    g_hitSeen[id] = 1;
+    char esc[1400];
+    EscapeForLog(key.c_str(), esc, sizeof(esc));
+    std::string kou8 = WideToUtf8(ko);
+    TLog("[HIT_%s] f=%d x=%d y=%d col=%u h=%d px=%d \"%s\" -> \"%s\"",
+         kTag[tag], font, x, y, color & 0xFFFFu, h, px, esc, kou8.c_str());
+}
+
+static void LogMissOnce(int tag, const char* s) {
+    if (g_missLogged[tag] >= 200) return;
+    std::string ck;
+    CleanKey(s, &ck);
+    if (ck.size() < 2 || ck.size() > 600) return;
+    if (g_missSeen.size() > 1200) return;
+    std::string id = std::string(kTag[tag]) + "|" + ck;
+    if (g_missSeen.find(id) != g_missSeen.end()) return;
+    g_missSeen[id] = 1;
+    ++g_missLogged[tag];
+    char esc[1400];
+    EscapeForLog(ck.c_str(), esc, sizeof(esc));
+    TLog("[MISS_%s] \"%s\"", kTag[tag], esc);
+}
+
+static void TextSummary() {
+    TLog("[TSUM] ready=%d dict=%d blocks=%d | calls FE=%ld FEL=%ld FEL6=%ld FEP=%ld | hits FE=%ld FEL=%ld FEL6=%ld FEP=%ld | misses FE=%ld FEL=%ld FEL6=%ld FEP=%ld",
+         (int)g_textReady, g_dictCount, (int)g_blocks.size(),
+         g_tcalls[0], g_tcalls[1], g_tcalls[2], g_tcalls[3],
+         g_thits[0], g_thits[1], g_thits[2], g_thits[3],
+         g_tmisses[0], g_tmisses[1], g_tmisses[2], g_tmisses[3]);
+}
+
+// ---------------------------------------------------------------- hooks (FE/FEL/FEL6/FEP)
+static int __cdecl Hook_FeDrawText(int font, const char* s, int x, int y, unsigned int color) {
+    InterlockedIncrement(&g_tcalls[0]);
+    if (g_textReady && g_dictLoaded && SafeStr(s)) {
+        std::string key;
+        const std::wstring* ko = LookupKo(s, &key);
+        if (ko) {
+            int h = FeFontHeight(font);
+            int px = PxFromH(h);
+            int bold = (px > 16) ? 1 : 0;
+            const KoBlock* b = GetBlock(*ko, px, bold, 0, false, h);
+            if (b && DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
+                InterlockedIncrement(&g_thits[0]);
+                LogHitOnce(0, key, *ko, x, y, font, color, h, px);
+                return 1;
+            }
+        } else {
+            InterlockedIncrement(&g_tmisses[0]);
+            LogMissOnce(0, s);
+        }
+    }
+    return g_origFeDrawText ? g_origFeDrawText(font, s, x, y, color) : 0;
+}
+
+static int __cdecl Hook_FeUiLabel(int font, const char* s, const RECT* rc, unsigned int color) {
+    InterlockedIncrement(&g_tcalls[1]);
+    if (g_textReady && g_dictLoaded && SafeStr(s) && SafeRect(rc, false)) {
+        std::string key;
+        const std::wstring* ko = LookupKo(s, &key);
+        if (ko) {
+            int h = FeFontHeight(font);
+            int px = PxFromH(h);
+            int rw = rc->right - rc->left;
+            int rh = rc->bottom - rc->top;
+            int usedPx = px;
+            const KoBlock* b = GetBlockFit(*ko, px, rw > 0 ? rw : 0, true, h, &usedPx);
+            if (b) {
+                int x = rc->left + ((rw - b->textW) / 2);
+                int y = rc->top + ((rh - b->h) / 2);
+                if (DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
+                    InterlockedIncrement(&g_thits[1]);
+                    LogHitOnce(1, key, *ko, x, y, font, color, h, usedPx);
+                    return 1;
+                }
+            }
+        } else {
+            InterlockedIncrement(&g_tmisses[1]);
+            LogMissOnce(1, s);
+        }
+    }
+    return g_origFeUiLabel ? g_origFeUiLabel(font, s, rc, color) : 0;
+}
+
+static int __cdecl Hook_FeLabel6(int font, const char* s, const RECT* rc, int a4, int a5, unsigned int color) {
+    InterlockedIncrement(&g_tcalls[2]);
+    if (g_textReady && g_dictLoaded && SafeStr(s) && SafeRect(rc, false)) {
+        std::string key;
+        const std::wstring* ko = LookupKo(s, &key);
+        if (ko) {
+            int h = FeFontHeight(font);
+            int px = PxFromH(h);
+            int rw = rc->right - rc->left;
+            int rh = rc->bottom - rc->top;
+            int usedPx = px;
+            const KoBlock* b = GetBlockFit(*ko, px, (rw > 0) ? rw : 0, a4 ? true : false, h, &usedPx);
+            if (b) {
+                int x = rc->left;
+                if (a4 && rw > 0) x = rc->left + ((rw - b->textW) / 2);
+                int y = rc->top;
+                if (a5 && rh > 0) y = rc->top + ((rh - b->h) / 2);
+                if (DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
+                    InterlockedIncrement(&g_thits[2]);
+                    LogHitOnce(2, key, *ko, x, y, font, color, h, usedPx);
+                    return 1;
+                }
+            }
+        } else {
+            InterlockedIncrement(&g_tmisses[2]);
+            LogMissOnce(2, s);
+        }
+    }
+    return g_origFeLabel6 ? g_origFeLabel6(font, s, rc, a4, a5, color) : 0;
+}
+
+static int __cdecl Hook_FeParagraph(int font, const char* s, const RECT* rc, unsigned int color, int a5, int a6, int start, int end) {
+    InterlockedIncrement(&g_tcalls[3]);
+    if (g_textReady && g_dictLoaded && SafeStr(s) && SafeRect(rc, true)) {
+        std::string key;
+        const std::wstring* ko = LookupKo(s, &key);
+        if (ko) {
+            int h = FeFontHeight(font);
+            int px = PxFromH(h);
+            int bold = (px > 16) ? 1 : 0;
+            int maxW = (rc->right - rc->left) - h;
+            if (maxW < 64) maxW = rc->right - rc->left;
+            const KoBlock* b = GetBlock(*ko, px, bold, maxW, false, h);
+            if (b && DrawBlockAt(b, rc->left, rc->top, color, rc->left, rc->top, rc->right, rc->bottom)) {
+                InterlockedIncrement(&g_thits[3]);
+                LogHitOnce(3, key, *ko, rc->left, rc->top, font, color, h, px);
+                return 1;
+            }
+        } else {
+            InterlockedIncrement(&g_tmisses[3]);
+            LogMissOnce(3, s);
+        }
+    }
+    return g_origFeParagraph ? g_origFeParagraph(font, s, rc, color, a5, a6, start, end) : 0;
+}
+
+// ---------------------------------------------------------------- hook installer
+static bool InstallTextHook(uint32_t va, const uint8_t* expect, int expectLen, void* hookFn,
+                            uint8_t* tramp, void** origOut, const char* tag) {
+    uint8_t* target = (uint8_t*)(uintptr_t)va;
+    char obs[64], exp[64];
+    static const char* hx = "0123456789ABCDEF";
+    for (int i = 0; i < expectLen && i < 16; ++i) {
+        obs[i * 3] = hx[(target[i] >> 4) & 0xF]; obs[i * 3 + 1] = hx[target[i] & 0xF]; obs[i * 3 + 2] = ' ';
+        exp[i * 3] = hx[(expect[i] >> 4) & 0xF]; exp[i * 3 + 1] = hx[expect[i] & 0xF]; exp[i * 3 + 2] = ' ';
+    }
+    obs[expectLen * 3] = 0; exp[expectLen * 3] = 0;
+    if (memcmp(target, expect, (size_t)expectLen) != 0) {
+        TLog("[HOOK] %s 0x%08X SKIPPED - prologue mismatch | found: %s | expect: %s", tag, va, obs, exp);
+        return false;
+    }
+    DWORD oldProt = 0;
+    if (!VirtualProtect(tramp, 32, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        TLog("[HOOK] %s 0x%08X SKIPPED - VirtualProtect(tramp) failed (%lu)", tag, va, GetLastError());
+        return false;
+    }
+    memcpy(tramp, target, (size_t)expectLen);
+    tramp[expectLen] = 0xE9;
+    int32_t backRel = (int32_t)((target + expectLen) - (tramp + expectLen + 5));
+    memcpy(tramp + expectLen + 1, &backRel, 4);
+    *origOut = (void*)tramp;
+
+    if (!VirtualProtect(target, (SIZE_T)expectLen, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        TLog("[HOOK] %s 0x%08X SKIPPED - VirtualProtect(target) failed (%lu)", tag, va, GetLastError());
+        return false;
+    }
+    target[0] = 0xE9;
+    int32_t hookRel = (int32_t)((uint8_t*)hookFn - (target + 5));
+    memcpy(target + 1, &hookRel, 4);
+    for (int i = 5; i < expectLen; ++i) target[i] = 0x90;
+    VirtualProtect(target, (SIZE_T)expectLen, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, (SIZE_T)expectLen);
+    TLog("[HOOK] %s 0x%08X INSTALLED (stole %d bytes: %s)", tag, va, expectLen, exp);
+    return true;
+}
+
+static DWORD WINAPI TextHookThread(LPVOID) {
+    static const uint8_t kFeExp[15]   = { 0x81, 0xEC, 0x2C, 0x08, 0x00, 0x00, 0x53, 0x55, 0x8B, 0xAC, 0x24, 0x3C, 0x08, 0x00, 0x00 };
+    static const uint8_t kFelExp[10]  = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x30, 0x08, 0x00, 0x00 };
+    static const uint8_t kFel6Exp[10] = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x30, 0x08, 0x00, 0x00 };
+    static const uint8_t kFepExp[10]  = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x6C, 0x09, 0x00, 0x00 };
+
+    bool ready = false;
+    for (int i = 0; i < 900; ++i) {   // up to 90 s for SteamStub .text decryption
+        if (memcmp((const void*)(uintptr_t)VA_FE_DRAWTEXT, kFeExp, 15) == 0) { ready = true; break; }
+        Sleep(100);
+    }
+    if (!ready) {
+        TLog("[HOOK] timeout waiting for decrypted .text - text hooks NOT installed");
+        return 0;
+    }
+    TLog("[HOOK] decrypted .text detected; installing FE/FEL/FEL6/FEP Korean hooks");
+    InstallTextHook(VA_FE_DRAWTEXT, kFeExp, 15, (void*)Hook_FeDrawText, g_trampFeDrawText, (void**)&g_origFeDrawText, "FE");
+    InstallTextHook(VA_FE_UILABEL, kFelExp, 10, (void*)Hook_FeUiLabel, g_trampFeUiLabel, (void**)&g_origFeUiLabel, "FEL");
+    InstallTextHook(VA_FE_LABEL6, kFel6Exp, 10, (void*)Hook_FeLabel6, g_trampFeLabel6, (void**)&g_origFeLabel6, "FEL6");
+    InstallTextHook(VA_FE_PARAGRAPH, kFepExp, 10, (void*)Hook_FeParagraph, g_trampFeParagraph, (void**)&g_origFeParagraph, "FEP");
+    g_textReady = 1;
+    TLog("[HOOK] text hook install finished (dict=%d)", g_dictCount);
+    return 0;
+}
+
+static DWORD WINAPI TextSummaryThread(LPVOID) {
+    for (;;) {
+        Sleep(5000);
+        TextSummary();
+    }
+    return 0;
+}
+
+// ===========================================================================
 // DirectSound proxy exports (pure forwarding to the system dsound.dll)
 // ===========================================================================
 static void LoadSystemDSound() {
@@ -1048,7 +1790,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         GetModuleFileNameA(NULL, g_exePath, MAX_PATH);
 
         SYSTEMTIME st; GetLocalTime(&st);
-        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): DirectInput8 SideWinder -> virtual WinMM joystick id 0 ===", LOG_VER);
+        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v5 front-end Korean text hooks ===", LOG_VER);
         Log("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         Log("# The game's WinMM joystick calls are ANSWERED BY THIS BRIDGE (v3 was diagnostic only):");
         Log("#   joyGetNumDevs()      -> 16        (only id 0 succeeds, so XWA accepts just the virtual stick)");
@@ -1064,6 +1806,16 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LoadSystemDSound();
         InstallIatHooks();
 
+        // ---- v5: front-end Korean text (separate log xwa_text_log.txt) ----
+        InitializeCriticalSection(&g_tcs);
+        g_tcsInit = true;
+        fopen_s(&g_tlog, TEXTLOG_FN, "w");
+        TLog("=== XWA Korean patch v5 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP Korean) ===");
+        TLog("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
+        LoadDictionary();
+        CreateThread(NULL, 0, TextHookThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, TextSummaryThread, NULL, 0, NULL);
+
         CreateThread(NULL, 0, BridgeThread, NULL, 0, NULL);
         CreateThread(NULL, 0, SummaryThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
@@ -1072,6 +1824,12 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
             if (g_csInit) EnterCriticalSection(&g_cs);
             fclose(g_log); g_log = NULL;
             if (g_csInit) LeaveCriticalSection(&g_cs);
+        }
+        if (g_tlog) {
+            TLog("=== text log detaching (t=%.1fs) ===", Elapsed());
+            if (g_tcsInit) EnterCriticalSection(&g_tcs);
+            fclose(g_tlog); g_tlog = NULL;
+            if (g_tcsInit) LeaveCriticalSection(&g_tcs);
         }
     }
     return TRUE;
