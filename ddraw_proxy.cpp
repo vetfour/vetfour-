@@ -59,6 +59,14 @@
 #include <stdint.h>
 #include <string.h>
 
+// MSVC's dinput.h hides DIDFT_OPTIONAL (it is used by the official c_dfDIJoystick2 data format)
+#ifndef DIDFT_OPTIONAL
+#define DIDFT_OPTIONAL 0x80000000
+#endif
+#ifndef DIDOI_ASPECTPOSITION
+#define DIDOI_ASPECTPOSITION 0x00000100
+#endif
+
 // ---- exe addresses (image base 0x00400000) --------------------------------
 #define VA_IAT_DINPUT_CREATEA 0x005A9020u   // DINPUT.dll!DirectInputCreateA (FF only, passed through)
 #define VA_IAT_JOYGETPOSEX    0x005A92A4u   // WINMM.dll!joyGetPosEx
