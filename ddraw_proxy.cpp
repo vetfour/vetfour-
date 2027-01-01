@@ -1,4 +1,8 @@
-// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v15 — dsound.dll proxy (x86)
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v16 — dsound.dll proxy (x86)
+// v16 = v15 + 4 number templates (Space Objects Destroyed: #, Proving Ground Run (Level #),
+//       Transport Group * was not Destroyed., * was not Destroyed.) + dict 3699 -> 3765 lines
+//       (Satellites briefing/inflight wrap lines, debrief failure lines, training level lines,
+//        OP 3 evacuation lines, 3 v14-log wrapped lines; HIT8FIX unchanged).
 // v13 = v12 + 17 more number templates (Maze score lines, Speed/Shields, Joystick Button/POV
 //       labels, Delete Pilot *?, Proving Ground Run (Levels # to #)) + dict 3602 lines.
 // v12 = v11 + number template Bonus Mission # + dict 3476 lines (v12 additions: Enter Maze,
@@ -932,6 +936,7 @@ static const XWNumTemplate kNumTemplates[] = {
     { "# RU Hull",                        L"# RU \uC120\uCCB4" },
     { "Delete Pilot *?",                  L"\uD30C\uC77C\uB7FF * \uC0AD\uC81C\uD560\uAE4C\uC694?" },
     { "Proving Ground Run (Levels # to #)", L"\uC2DC\uD5D8\uC7A5 \uC8FC\uD589 (\uB808\uBCA8 #~#)" },
+    { "Proving Ground Run (Level #)",      L"\uC2DC\uD5D8\uC7A5 \uC8FC\uD589 (\uB808\uBCA8 #)" },
     { "Joystick Button #: *",             L"\uC870\uC774\uC2A4\uD2F1 \uBC84\uD2BC #: *" },
     { "Joystick POV Up: *",               L"\uC870\uC774\uC2A4\uD2F1 POV \uC704: *" },
     { "Joystick POV Down: *",             L"\uC870\uC774\uC2A4\uD2F1 POV \uC544\uB798: *" },
@@ -945,6 +950,7 @@ static const XWNumTemplate kNumTemplates[] = {
     { "Spacecraft Kills (Yours): #(#)", L"\uACA9\uCD94 \uC218 (\uBCF8\uC778): #(#)" },
     { "Spacecraft Losses: #", L"\uC190\uC2E4 \uAE30\uCCB4: #" },
     { "Lasers Fired: #", L"\uB808\uC774\uC800 \uBC1C\uC0AC: #" },
+    { "Space Objects Destroyed: #", L"\uC6B0\uC8FC \uBB3C\uCCB4 \uD30C\uAD34: #" },
     { "Homing Projectiles Fired: #", L"\uC720\uB3C4 \uBBF8\uC0AC\uC77C \uBC1C\uC0AC: #" },
     { "Spacecraft Hits: # (#%)", L"\uC6B0\uC8FC\uC120 \uBA85\uC911: # (#%)" },
     { "Craft Hits: # (#%)", L"\uAE30\uCCB4 \uBA85\uC911: # (#%)" },
@@ -976,6 +982,8 @@ static const XWNumTemplate kNumTemplates[] = {
     { "* was Identified.", L"* \uC2DD\uBCC4\uB428." },
     { "* was Captured.", L"* \uB098\uD3EC\uB428." },
     { "* was Disabled.", L"* \uBB34\uB825\uD654\uB428." },
+    { "Transport Group * was not Destroyed.", L"\uC218\uC1A1\uC120 \uADF8\uB8F9 * \uBBF8\uD30C\uAD34." },
+    { "* was not Destroyed.", L"* \uBBF8\uD30C\uAD34." },
     { "FRT: *", L"\uD654\uBB3C\uC120: *" },
     { "CRV: *", L"\uCF54\uB974\uBCB3: *" },
     { "FRG: *", L"\uD504\uB9AC\uAE43: *" },
@@ -1582,7 +1590,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing Korean patch v15 (joy bridge v6 + 16b HUD + 8b menu/briefing + v15 dict) ===\n");
+        LogMsg("=== X-Wing Korean patch v16 (joy bridge v6 + 16b HUD + 8b menu/briefing + v16 dict) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
