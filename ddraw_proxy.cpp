@@ -1438,7 +1438,8 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
             // game's copy places it — and skip the original English.
             uint8_t* scr = GetScratchSurfacePtr();
             uint8_t* cur = *(uint8_t**)(uintptr_t)XW_ADDR_8B_SURFACE;
-            if (scr && cur == scr && x == 0 && y == 0) {
+            bool inStrip = (scr && cur == scr && x == 0 && y == 0);
+            if (inStrip) {
                 if (Draw8bitKoreanStrip(*ko, col, bmode, bpx, rawH)) {
                     g_active8.active = false;
                     std::string esc; EscapeForLogStr(s, &esc);
@@ -1450,9 +1451,10 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
             }
             // v15 fallback: a wrapped briefing line occasionally arrives at x=0,y=0 on the
             // screen surface and is never drawn at its real position. Put it one line under
-            // the last line drawn in the same font size.
+            // the last line drawn in the same font size. (Never on the scratch strip: that
+            // surface is only 44 rows tall, so a screen y would write past it.)
             bool fix00 = false;
-            if (x == 0 && y == 0 && rawH >= 17 && rawH <= 19 && g_last8h == rawH &&
+            if (!inStrip && x == 0 && y == 0 && rawH >= 17 && rawH <= 19 && g_last8h == rawH &&
                 g_last8x >= 16 && g_last8y >= 16 && g_last8y < 300) {
                 x = g_last8x; y = g_last8y + rawH + 1; fix00 = true;
             }
