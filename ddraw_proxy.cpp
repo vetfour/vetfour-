@@ -1576,7 +1576,7 @@ static int __cdecl Hook_FeDrawText(int font, const char* s, int x, int y, unsign
             if (b && DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
                 InterlockedIncrement(&g_thits[0]);
                 LogHitOnce(0, key, *ko, x, y, font, color, h, px);
-                return 1;
+                return 0;
             }
         } else {
             InterlockedIncrement(&g_tmisses[0]);
@@ -1604,7 +1604,7 @@ static int __cdecl Hook_FeUiLabel(int font, const char* s, const RECT* rc, unsig
                 if (DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
                     InterlockedIncrement(&g_thits[1]);
                     LogHitOnce(1, key, *ko, x, y, font, color, h, usedPx);
-                    return 1;
+                    return 0;
                 }
             }
         } else {
@@ -1635,7 +1635,7 @@ static int __cdecl Hook_FeLabel6(int font, const char* s, const RECT* rc, int a4
                 if (DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
                     InterlockedIncrement(&g_thits[2]);
                     LogHitOnce(2, key, *ko, x, y, font, color, h, usedPx);
-                    return 1;
+                    return 0;
                 }
             }
         } else {
@@ -1661,7 +1661,12 @@ static int __cdecl Hook_FeParagraph(int font, const char* s, const RECT* rc, uns
             if (b && DrawBlockAt(b, rc->left, rc->top, color, rc->left, rc->top, rc->right, rc->bottom)) {
                 InterlockedIncrement(&g_thits[3]);
                 LogHitOnce(3, key, *ko, rc->left, rc->top, font, color, h, px);
-                return 1;
+                // 0x557B10 returns its line-break counter [esp+0x10] (0 for one line,
+                // N-1 for N lines). Callers use it for pagination: e.g. 0x56AF5A does
+                // `inc eax; cmp eax,0x11` and 0x577021 divides it by 10 for pages.
+                int lines = (h > 0) ? (b->h / h) : 1;
+                if (lines < 1) lines = 1;
+                return lines - 1;
             }
         } else {
             InterlockedIncrement(&g_tmisses[3]);
