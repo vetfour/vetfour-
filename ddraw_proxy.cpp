@@ -1,35 +1,35 @@
-// X-Wing Alliance (XWINGALLIANCE.EXE) memory dump probe v1 - dsound.dll proxy (x86)
+// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) text log probe v2 - dsound.dll proxy (x86)
 //
 // Purpose:
 //   * Pure dsound.dll proxy: forwards the DirectSound exports to the system
-//     dsound.dll (same naked-jmp forwarding as the X-Wing 95 probe7).
-//     NO DirectInput / WinMM / joystick / game-code hooks at all - the game
-//     must be able to run exactly as before.
-//   * A background thread waits until SteamStub (.bind) has decrypted the
-//     .text section in memory, then writes (in the current directory = game folder):
-//       xwa_dump_text.bin   (.text  VA 0x00401000, size 0x001A7B20 = 1,735,456)
-//       xwa_dump_rdata.bin  (.rdata VA 0x005A9000, size 0x00004A24 = 18,980)
-//       xwa_dump_info.txt   (module base, decryption check bytes, dump time, status,
-//                            ddraw.dll loaded, ...)
-//       xwa_dump_log.txt    (progress log)
+//     dsound.dll (same naked-jmp forwarding as the XWA dump probe v1).
+//     NO DirectInput / WinMM / joystick hooks. The game must run exactly as before.
+//   * After SteamStub has decrypted .text in memory, installs READ-ONLY logging
+//     inline hooks (original behaviour 100% preserved; every hook calls the
+//     trampoline = original stolen bytes + jmp back) on the core text drawing
+//     functions found by static analysis of the decrypted dump:
 //
-// How decryption is confirmed:
-//   On disk the .text section is fully encrypted by SteamStub (entropy ~8.0).
-//   The probe keeps the on-disk exe image in memory and, every 100 ms, compares
-//   the in-memory .text bytes against the on-disk bytes at the same RVA.
-//   Once SteamStub has unpacked the section, almost every byte differs.
-//   Two consecutive polls must both show >= 90% differing bytes before the dump
-//   is taken. If decryption is not confirmed within 180 s, the probe writes a
-//   FAILED xwa_dump_info.txt (with the last check values) and gives up.
+//       VA 0x00434FB0  DrawFlightString(const char*)            [FLT]  in-flight HUD / messages
+//       VA 0x00557310  DrawText(font, s, x, y, color)           [FE]   front-end general text
+//       VA 0x005575A0  UILabel(font, s, RECT*, color)           [FEL]  front-end centered label
+//       VA 0x00557910  Label6(font, s, RECT*, a4, a5, color)    [FEL6] front-end label / briefing list
+//       VA 0x00557B10  DrawParagraph(font, s, RECT*, color, ...) [FEP] front-end wrapped paragraph (briefing)
 //
-// Expected PE info of xwingalliance.exe (for reference, values are read from
-// the PE header at runtime, not hard-coded):
-//   ImageBase 0x00400000, x86, SizeOfImage 0x774000, EP RVA 0x7112F0
-//   .text  VA 0x00001000 VS 0x001A7B20 RAW 0x00000400 RS 0x001A7C00
-//   .rdata VA 0x001A9000 VS 0x00004A24 RAW 0x0001A8000 RS 0x00004C00
-//   .data  VA 0x001AE000 VS 0x00561974 RAW 0x0001ACC00 RS 0x00060600
-//   .rsrc  VA 0x00710000 VS 0x00000338 RAW 0x0020D200 RS 0x00000400
-//   .bind  VA 0x00711000 VS 0x00062610 RAW 0x0020D600 RS 0x00062610
+//   * Writes (in the current directory = game folder):
+//       xwa_text_log.txt     text log, one line per unique string:
+//                            [TAG] x=.. y=.. col=.. h=.. ... "string"
+//       xwa_textlog_info.txt probe status: which hooks were installed / skipped
+//                            (prologue bytes compared before patching), call and
+//                            log counters.
+//
+// Safety:
+//   * Each hook is only installed when the bytes at the VA match the expected
+//     prologue from the decrypted dump (otherwise skipped and reported).
+//   * Stolen bytes always end on an instruction boundary and the trampoline
+//     executes them before jumping back to VA+stolenLen.
+//   * Hook functions forward the original call (and the return value for the
+//     front-end functions, whose callers use eax).
+//   * Dedupe by (tag + string): each unique string is logged once (first x/y/col).
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -39,14 +39,44 @@
 #include <string.h>
 #include <stdint.h>
 
-#define XWA_WAIT_TIMEOUT_MS   180000u
-#define XWA_POLL_MS           100u
-#define XWA_DECRYPT_DIFF_PCT  90u
-#define XWA_MIN_COMPARE_BYTES 4096u
+// ---- hook target VAs (decrypted .text, image base 0x00400000) -------------
+#define VA_FLT_STRING    0x00434FB0u
+#define VA_FE_DRAWTEXT   0x00557310u
+#define VA_FE_UILABEL    0x005575A0u
+#define VA_FE_LABEL6     0x00557910u
+#define VA_FE_PARAGRAPH  0x00557B10u
+
+// ---- in-flight text globals ----------------------------------------------
+#define VA_FLT_X         0x00910E00u   // word cursor X
+#define VA_FLT_Y         0x00910DFAu   // word cursor Y
+#define VA_FLT_COLOR     0x007CAB5Au   // byte palette index
+#define VA_FLT_LHEIGHT   0x007B7002u   // byte line height (16/12/10)
+#define VA_FLT_FONTMODE  0x0080B614u   // byte font mode 0=16px 1=12px 2=10px
+#define VA_FLT_BND_L     0x007C9DA0u   // word left
+#define VA_FLT_BND_R     0x0080DC50u   // word right
+#define VA_FLT_BND_T     0x00917E54u   // word top
+#define VA_FLT_BND_B     0x009109C4u   // word bottom
+
+// ---- front-end font table ------------------------------------------------
+#define VA_FE_FONTTABLE  0x009FBC69u   // dword[256] -> font struct (0x60B bytes)
+
+#define LOG_LIMIT_FLT    6000
+#define LOG_LIMIT_FE     3000
+#define LOG_LIMIT_FEL    1500
+#define LOG_LIMIT_FEL6   1500
+#define LOG_LIMIT_FEP    3000
+#define HASH_SIZE        32768u
 
 static HMODULE g_ds = NULL;
 static HMODULE g_selfMod = NULL;
-static FILE* g_log = NULL;
+static FILE* g_info = NULL;
+static FILE* g_text = NULL;
+static CRITICAL_SECTION g_cs;
+static bool g_csInit = false;
+static volatile LONG g_dsCalled = 0;
+static volatile LONG g_ready = 0;          // hooks installed (or attempted)
+static char g_hookReport[3072] = {0};
+static char g_exePath[MAX_PATH] = {0};
 
 static FARPROC g_fn_DirectSoundCreate = NULL;
 static FARPROC g_fn_DirectSoundEnumerateA = NULL;
@@ -56,13 +86,17 @@ static FARPROC g_fn_DirectSoundCaptureCreate = NULL;
 static FARPROC g_fn_DirectSoundCaptureEnumA = NULL;
 static FARPROC g_fn_DirectSoundCaptureEnumW = NULL;
 
-static void LogMsg(const char* fmt, ...) {
-    if (!g_log) return;
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(g_log, fmt, ap);
+// counters
+static volatile LONG g_calls[5] = {0,0,0,0,0};
+static volatile LONG g_logged[5] = {0,0,0,0,0};
+static volatile LONG g_totalLines = 0;
+
+static void InfoLog(const char* fmt, ...) {
+    if (!g_info) return;
+    va_list ap; va_start(ap, fmt);
+    vfprintf(g_info, fmt, ap);
     va_end(ap);
-    fflush(g_log);
+    fflush(g_info);
 }
 
 static void LoadSystemDSound() {
@@ -71,7 +105,7 @@ static void LoadSystemDSound() {
     GetSystemDirectoryA(path, MAX_PATH);
     strcat_s(path, "\\dsound.dll");
     g_ds = LoadLibraryA(path);
-    if (!g_ds) { LogMsg("[DS] system dsound.dll load failed (%lu)\n", GetLastError()); return; }
+    if (!g_ds) { InfoLog("[DS] system dsound.dll load failed (%lu)\n", GetLastError()); return; }
     g_fn_DirectSoundCreate = GetProcAddress(g_ds, "DirectSoundCreate");
     g_fn_DirectSoundEnumerateA = GetProcAddress(g_ds, "DirectSoundEnumerateA");
     g_fn_DirectSoundEnumerateW = GetProcAddress(g_ds, "DirectSoundEnumerateW");
@@ -79,10 +113,8 @@ static void LoadSystemDSound() {
     g_fn_DirectSoundCaptureCreate = GetProcAddress(g_ds, "DirectSoundCaptureCreate");
     g_fn_DirectSoundCaptureEnumA = GetProcAddress(g_ds, "DirectSoundCaptureEnumerateA");
     g_fn_DirectSoundCaptureEnumW = GetProcAddress(g_ds, "DirectSoundCaptureEnumerateW");
-    LogMsg("[DS] system dsound loaded: %s DirectSoundCreate=%p\n", path, (void*)g_fn_DirectSoundCreate);
+    InfoLog("[DS] system dsound loaded: %s DirectSoundCreate=%p\n", path, (void*)g_fn_DirectSoundCreate);
 }
-
-static volatile LONG g_dsCalled = 0;   // set on the first proxied DirectSound call
 
 static void EnsureDS() {
     if (!g_ds) LoadSystemDSound();
@@ -90,426 +122,324 @@ static void EnsureDS() {
 }
 
 // ---------------------------------------------------------------------------
-// SteamStub memory dump (.text / .rdata)
+// string escaping / dedupe
 // ---------------------------------------------------------------------------
-static volatile LONG g_dumpDone = 0;
-static uint8_t* g_diskPe = NULL;
-static size_t g_diskPeSize = 0;
-
-static void DumpHex16(const uint8_t* p, char* out /* needs 33 bytes */) {
-    static const char* hx = "0123456789abcdef";
-    for (int i = 0; i < 16; ++i) {
-        out[i * 2] = hx[(p[i] >> 4) & 0xF];
-        out[i * 2 + 1] = hx[p[i] & 0xF];
-    }
-    out[32] = 0;
+static uint32_t Fnv1aInit() { return 2166136261u; }
+static uint32_t Fnv1aCont(uint32_t h, const char* s) {
+    while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; }
+    return h;
 }
 
-static void DumpSectionName(const IMAGE_SECTION_HEADER* s, char* out /* needs 9 bytes */) {
-    memcpy(out, s->Name, 8);
-    out[8] = 0;
-    for (int i = 7; i >= 0 && out[i] == ' '; --i) out[i] = 0;
-}
+static uint32_t g_seen[HASH_SIZE];
+static int g_seenUsed = 0;
 
-// PE header at a mapped image address (memory) - no exception handling: PE
-// headers of a loaded module are always committed and readable.
-static IMAGE_NT_HEADERS* PeHeaderAt(uint8_t* base) {
-    if (!base) return NULL;
-    IMAGE_DOS_HEADER* dos = (IMAGE_DOS_HEADER*)base;
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return NULL;
-    if (dos->e_lfanew <= 0 || dos->e_lfanew > 0x2000) return NULL;
-    IMAGE_NT_HEADERS* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return NULL;
-    return nt;
-}
-
-// Load the on-disk exe (full file) once; the encrypted .text bytes come from here.
-static uint8_t* LoadDiskPe(const char* path) {
-    if (g_diskPe) return g_diskPe;
-    FILE* f = NULL;
-    if (fopen_s(&f, path, "rb") != 0 || !f) return NULL;
-    fseek(f, 0, SEEK_END);
-    long sz = ftell(f);
-    fseek(f, 0, SEEK_SET);
-    if (sz < 0x100) { fclose(f); return NULL; }
-    uint8_t* buf = (uint8_t*)malloc((size_t)sz);
-    if (!buf || fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
-        if (buf) free(buf);
-        fclose(f);
-        return NULL;
-    }
-    fclose(f);
-    if (!PeHeaderAt(buf)) {
-        free(buf);
-        return NULL;
-    }
-    g_diskPe = buf;
-    g_diskPeSize = (size_t)sz;
-    return g_diskPe;
-}
-
-static bool IsRangeReadable(const void* addr, SIZE_T size) {
-    if (!addr || size == 0) return false;
-    const uint8_t* p = (const uint8_t*)addr;
-    const uint8_t* end = p + size;
-    while (p < end) {
-        MEMORY_BASIC_INFORMATION mbi;
-        if (!VirtualQuery(p, &mbi, sizeof(mbi))) return false;
-        if (mbi.State != MEM_COMMIT) return false;
-        if (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
-        DWORD prot = mbi.Protect & 0xFF;
-        bool readable = (prot == PAGE_READONLY || prot == PAGE_READWRITE || prot == PAGE_WRITECOPY ||
-                         prot == PAGE_EXECUTE_READ || prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY);
-        if (!readable) return false;
-        const uint8_t* regionEnd = (const uint8_t*)mbi.BaseAddress + mbi.RegionSize;
-        if (regionEnd <= p) return false;
-        p = regionEnd;
+// returns true if already present (or table is too full)
+static bool SeenBefore(uint32_t h) {
+    if (h == 0) h = 1;
+    uint32_t idx = h & (HASH_SIZE - 1);
+    for (int k = 0; k < 96; ++k) {
+        uint32_t slot = (idx + (uint32_t)k) & (HASH_SIZE - 1);
+        uint32_t cur = g_seen[slot];
+        if (cur == 0) {
+            if (g_seenUsed >= (int)HASH_SIZE - 64) return true;
+            g_seen[slot] = h;
+            ++g_seenUsed;
+            return false;
+        }
+        if (cur == h) return true;
     }
     return true;
 }
 
-// Count how many bytes of the in-memory section differ from the same RVA in
-// the on-disk exe file. Returns false when the memory range is not readable.
-static bool CompareWithDisk(const uint8_t* mem, DWORD vsize,
-                            const uint8_t* disk, size_t diskSize, DWORD rawPtr, DWORD rawSize,
-                            DWORD* outDiff, DWORD* outCompared) {
-    *outDiff = 0;
-    *outCompared = 0;
-    if (!mem || !disk || rawPtr >= diskSize) return false;
-    DWORD n = vsize;
-    if (n > rawSize) n = rawSize;
-    if ((size_t)rawPtr + n > diskSize) n = (DWORD)(diskSize - rawPtr);
-    if (n == 0) return false;
-    if (!IsRangeReadable(mem, n)) return false;
-    const uint8_t* dsk = disk + rawPtr;
-    DWORD diff = 0;
-    for (DWORD i = 0; i < n; ++i) diff += (mem[i] != dsk[i]) ? 1u : 0u;
-    *outDiff = diff;
-    *outCompared = n;
+static void EscapeStr(const char* s, char* out, size_t outSz) {
+    size_t o = 0;
+    if (!outSz) return;
+    if (!s) { out[0] = 0; return; }
+    for (size_t i = 0; s[i] && o + 6 < outSz; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') { out[o++] = '\\'; out[o++] = (char)c; }
+        else if (c >= 0x20 && c < 0x7F) { out[o++] = (char)c; }
+        else {
+            static const char* hx = "0123456789ABCDEF";
+            out[o++] = '\\'; out[o++] = 'x';
+            out[o++] = hx[(c >> 4) & 0xF]; out[o++] = hx[c & 0xF];
+        }
+    }
+    out[o] = 0;
+}
+
+static bool SafeStrPtr(const char* s) {
+    if (!s) return false;
+    if ((uintptr_t)s < 0x10000u) return false;
+    if (IsBadStringPtrA((LPCSTR)s, 512)) return false;
     return true;
 }
 
-typedef struct {
-    char name[9];
-    DWORD va;
-    DWORD rva;
-    DWORD vsize;
-    DWORD rawPtr;
-    DWORD rawSize;
-    DWORD chars;
-} XwaSection;
-
-static int CollectSections(IMAGE_NT_HEADERS* nt, uint8_t* base, XwaSection* out, int maxOut) {
-    int n = (int)nt->FileHeader.NumberOfSections;
-    if (n > maxOut) n = maxOut;
-    IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
-    for (int i = 0; i < n; ++i) {
-        DumpSectionName(&sec[i], out[i].name);
-        out[i].rva = sec[i].VirtualAddress;
-        out[i].vsize = sec[i].Misc.VirtualSize;
-        out[i].va = (DWORD)(uintptr_t)(base + sec[i].VirtualAddress);
-        out[i].rawPtr = sec[i].PointerToRawData;
-        out[i].rawSize = sec[i].SizeOfRawData;
-        out[i].chars = sec[i].Characteristics;
+static void MaybeWrite(int tagIdx, const char* tag, const char* s, const char* head) {
+    if (!g_text || !s) return;
+    if (!SafeStrPtr(s)) return;
+    char esc[1400];
+    EscapeStr(s, esc, sizeof(esc));
+    if (!esc[0]) return;
+    uint32_t h = Fnv1aCont(Fnv1aInit(), tag);
+    h = Fnv1aCont(h, esc);
+    if (g_csInit) EnterCriticalSection(&g_cs);
+    if (!SeenBefore(h)) {
+        ++g_logged[tagIdx];
+        ++g_totalLines;
+        fprintf(g_text, "[%s] %s \"%s\"\n", tag, head, esc);
+        fflush(g_text);
     }
-    return n;
+    if (g_csInit) LeaveCriticalSection(&g_cs);
 }
 
-static const XwaSection* FindSection(const XwaSection* secs, int n, const char* name) {
-    for (int i = 0; i < n; ++i) {
-        if (_stricmp(secs[i].name, name) == 0) return &secs[i];
-    }
-    return NULL;
+// ---------------------------------------------------------------------------
+// hook functions (called instead of the game function; forward to trampoline)
+// ---------------------------------------------------------------------------
+typedef void (__cdecl *FlightStringFn)(const char*);
+typedef int  (__cdecl *FeDrawTextFn)(int font, const char* s, int x, int y, unsigned int color);
+typedef int  (__cdecl *FeUiLabelFn)(int font, const char* s, const RECT* rc, unsigned int color);
+typedef int  (__cdecl *FeLabel6Fn)(int font, const char* s, const RECT* rc, int a4, int a5, unsigned int color);
+typedef int  (__cdecl *FeParagraphFn)(int font, const char* s, const RECT* rc, unsigned int color, int a5, int a6, int start, int end);
+
+static FlightStringFn g_origFlightString = NULL;
+static FeDrawTextFn   g_origFeDrawText = NULL;
+static FeUiLabelFn    g_origFeUiLabel = NULL;
+static FeLabel6Fn     g_origFeLabel6 = NULL;
+static FeParagraphFn  g_origFeParagraph = NULL;
+
+static uint8_t g_trampFlightString[32];
+static uint8_t g_trampFeDrawText[32];
+static uint8_t g_trampFeUiLabel[32];
+static uint8_t g_trampFeLabel6[32];
+static uint8_t g_trampFeParagraph[32];
+
+static int FeGlyphHeight(int font, const char* s) {
+    if (!s || font < 0 || font > 255) return 0;
+    uint32_t fs = *(const uint32_t*)(uintptr_t)(VA_FE_FONTTABLE + (uint32_t)font * 4u);
+    if (fs < 0x10000u) return 0;
+    if (IsBadReadPtr((const void*)(uintptr_t)fs, 0x60B)) return 0;
+    const char* p = s;
+    while (*p && (unsigned char)*p <= 0x07) ++p;   // skip color control tags
+    unsigned char c = (unsigned char)*p;
+    if (!c) return 0;
+    return (int)*(const unsigned char*)(uintptr_t)(fs + 0x404u + c);
 }
 
-// Writes xwa_dump_info.txt. On success wroteText/wroteRdata carry the file sizes.
-static void WriteInfoFile(bool success, const char* reason, const char* hdrSrc,
-                          DWORD elapsedMs, DWORD pollIndex, DWORD checkDiff, DWORD checkCompared,
-                          bool haveCheck, DWORD wroteText, DWORD wroteRdata) {
-    char exePath[MAX_PATH] = {0};
-    GetModuleFileNameA(NULL, exePath, MAX_PATH);
-    HMODULE hMod = GetModuleHandleA(NULL);
-    uint8_t* base = (uint8_t*)hMod;
-    IMAGE_NT_HEADERS* nt = PeHeaderAt(base);
-    if (!nt && g_diskPe) nt = PeHeaderAt(g_diskPe);
+static void __cdecl Hook_FlightString(const char* s) {
+    InterlockedIncrement(&g_calls[0]);
+    if (g_logged[0] < LOG_LIMIT_FLT && SafeStrPtr(s)) {
+        int x = (int)*(const int16_t*)(uintptr_t)VA_FLT_X;
+        int y = (int)*(const int16_t*)(uintptr_t)VA_FLT_Y;
+        unsigned col = (unsigned)*(const uint8_t*)(uintptr_t)VA_FLT_COLOR;
+        unsigned h = (unsigned)*(const uint8_t*)(uintptr_t)VA_FLT_LHEIGHT;
+        unsigned m = (unsigned)*(const uint8_t*)(uintptr_t)VA_FLT_FONTMODE;
+        int bl = (int)*(const uint16_t*)(uintptr_t)VA_FLT_BND_L;
+        int br = (int)*(const uint16_t*)(uintptr_t)VA_FLT_BND_R;
+        int bt = (int)*(const uint16_t*)(uintptr_t)VA_FLT_BND_T;
+        int bb = (int)*(const uint16_t*)(uintptr_t)VA_FLT_BND_B;
+        char head[200];
+        sprintf_s(head, sizeof(head), "x=%d y=%d col=%u h=%u m=%u bnd=%d,%d,%d,%d", x, y, col, h, m, bl, br, bt, bb);
+        MaybeWrite(0, "FLT", s, head);
+    }
+    g_origFlightString(s);
+}
 
-    FILE* info = NULL;
-    fopen_s(&info, "xwa_dump_info.txt", "w");
-    if (!info) { LogMsg("[DUMP] cannot write xwa_dump_info.txt\n"); return; }
+static int __cdecl Hook_FeDrawText(int font, const char* s, int x, int y, unsigned int color) {
+    InterlockedIncrement(&g_calls[1]);
+    if (g_logged[1] < LOG_LIMIT_FE && SafeStrPtr(s)) {
+        int h = FeGlyphHeight(font, s);
+        char head[200];
+        sprintf_s(head, sizeof(head), "f=%d x=%d y=%d col=%u h=%d", font, x, y, color, h);
+        MaybeWrite(1, "FE", s, head);
+    }
+    return g_origFeDrawText(font, s, x, y, color);
+}
 
+static int __cdecl Hook_FeUiLabel(int font, const char* s, const RECT* rc, unsigned int color) {
+    InterlockedIncrement(&g_calls[2]);
+    if (g_logged[2] < LOG_LIMIT_FEL && SafeStrPtr(s)) {
+        int h = FeGlyphHeight(font, s);
+        int l = 0, t = 0, r = 0, b = 0;
+        if (rc && !IsBadReadPtr(rc, sizeof(RECT))) { l = rc->left; t = rc->top; r = rc->right; b = rc->bottom; }
+        char head[220];
+        sprintf_s(head, sizeof(head), "f=%d x=%d y=%d col=%u h=%d rect=%d,%d,%d,%d", font, l, t, color, h, l, t, r, b);
+        MaybeWrite(2, "FEL", s, head);
+    }
+    return g_origFeUiLabel(font, s, rc, color);
+}
+
+static int __cdecl Hook_FeLabel6(int font, const char* s, const RECT* rc, int a4, int a5, unsigned int color) {
+    InterlockedIncrement(&g_calls[3]);
+    if (g_logged[3] < LOG_LIMIT_FEL6 && SafeStrPtr(s)) {
+        int h = FeGlyphHeight(font, s);
+        int l = 0, t = 0, r = 0, b = 0;
+        if (rc && !IsBadReadPtr(rc, sizeof(RECT))) { l = rc->left; t = rc->top; r = rc->right; b = rc->bottom; }
+        char head[240];
+        sprintf_s(head, sizeof(head), "f=%d x=%d y=%d col=%u h=%d a4=%d a5=%d rect=%d,%d,%d,%d", font, l, t, color, h, a4, a5, l, t, r, b);
+        MaybeWrite(3, "FEL6", s, head);
+    }
+    return g_origFeLabel6(font, s, rc, a4, a5, color);
+}
+
+static int __cdecl Hook_FeParagraph(int font, const char* s, const RECT* rc, unsigned int color, int a5, int a6, int start, int end) {
+    InterlockedIncrement(&g_calls[4]);
+    if (g_logged[4] < LOG_LIMIT_FEP && SafeStrPtr(s)) {
+        int h = FeGlyphHeight(font, s);
+        int l = 0, t = 0, r = 0, b = 0;
+        if (rc && !IsBadReadPtr(rc, sizeof(RECT))) { l = rc->left; t = rc->top; r = rc->right; b = rc->bottom; }
+        char head[260];
+        sprintf_s(head, sizeof(head), "f=%d x=%d y=%d col=%u h=%d a5=%d a6=%d start=%d end=%d rect=%d,%d,%d,%d",
+                  font, l, t, color, h, a5, a6, start, end, l, t, r, b);
+        MaybeWrite(4, "FEP", s, head);
+    }
+    return g_origFeParagraph(font, s, rc, color, a5, a6, start, end);
+}
+
+// ---------------------------------------------------------------------------
+// inline jmp hook installer
+// ---------------------------------------------------------------------------
+static const char* HexBytes(const uint8_t* p, int n, char* out /* needs n*3+1 */) {
+    static const char* hx = "0123456789ABCDEF";
+    int o = 0;
+    for (int i = 0; i < n; ++i) {
+        out[o++] = hx[(p[i] >> 4) & 0xF];
+        out[o++] = hx[p[i] & 0xF];
+        out[o++] = ' ';
+    }
+    out[o] = 0;
+    return out;
+}
+
+static bool InstallJmpHook(uint32_t va, const uint8_t* expect, int expectLen, void* hookFn,
+                           uint8_t* tramp, void** origOut, const char* tag, int idx, size_t repOff) {
+    uint8_t* target = (uint8_t*)(uintptr_t)va;
+    char obs[64], exp[64];
+    HexBytes(target, expectLen, obs);
+    HexBytes(expect, expectLen, exp);
+    if (memcmp(target, expect, (size_t)expectLen) != 0) {
+        char line[256];
+        sprintf_s(line, sizeof(line), "[HOOK] %s 0x%08X SKIPPED - prologue mismatch\n           found: %s\n           expect: %s\n", tag, va, obs, exp);
+        strcat_s(g_hookReport, sizeof(g_hookReport), line);
+        InfoLog("%s", line);
+        return false;
+    }
+    DWORD oldProt = 0;
+    if (!VirtualProtect(tramp, 32, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        char line[160];
+        sprintf_s(line, sizeof(line), "[HOOK] %s 0x%08X SKIPPED - VirtualProtect(tramp) failed (%lu)\n", tag, va, GetLastError());
+        strcat_s(g_hookReport, sizeof(g_hookReport), line);
+        InfoLog("%s", line);
+        return false;
+    }
+    memcpy(tramp, target, (size_t)expectLen);
+    tramp[expectLen] = 0xE9;
+    int32_t backRel = (int32_t)((target + expectLen) - (tramp + expectLen + 5));
+    memcpy(tramp + expectLen + 1, &backRel, 4);
+    *origOut = (void*)tramp;
+
+    if (!VirtualProtect(target, (SIZE_T)expectLen, PAGE_EXECUTE_READWRITE, &oldProt)) {
+        char line[160];
+        sprintf_s(line, sizeof(line), "[HOOK] %s 0x%08X SKIPPED - VirtualProtect(target) failed (%lu)\n", tag, va, GetLastError());
+        strcat_s(g_hookReport, sizeof(g_hookReport), line);
+        InfoLog("%s", line);
+        return false;
+    }
+    target[0] = 0xE9;
+    int32_t hookRel = (int32_t)((uint8_t*)hookFn - (target + 5));
+    memcpy(target + 1, &hookRel, 4);
+    for (int i = 5; i < expectLen; ++i) target[i] = 0x90;
+    VirtualProtect(target, (SIZE_T)expectLen, oldProt, &oldProt);
+    FlushInstructionCache(GetCurrentProcess(), target, (SIZE_T)expectLen);
+
+    char line[256];
+    sprintf_s(line, sizeof(line), "[HOOK] %s 0x%08X INSTALLED (stole %d bytes: %s)\n", tag, va, expectLen, exp);
+    strcat_s(g_hookReport, sizeof(g_hookReport), line);
+    InfoLog("%s", line);
+    (void)idx; (void)repOff;
+    return true;
+}
+
+static void WriteInfoSummary() {
+    if (!g_info) return;
     SYSTEMTIME st;
     GetLocalTime(&st);
-    fprintf(info, "XWA (X-Wing Alliance) memory dump info - probe v1\r\n");
-    fprintf(info, "dump time: %04d-%02d-%02d %02d:%02d:%02d (local)\r\n",
-            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    fprintf(info, "status: %s\r\n", success ? "SUCCESS - .text decryption confirmed, dump written" : "FAILED - .text decryption not confirmed");
-    fprintf(info, "reason: %s\r\n", reason ? reason : "");
-    fprintf(info, "exe: %s\r\n", exePath);
-    fprintf(info, "module base: 0x%08X\r\n", (unsigned)(uintptr_t)base);
-    fprintf(info, "header source: %s\r\n", hdrSrc ? hdrSrc : "?");
-
-    if (nt) {
-        fprintf(info, "image base: 0x%08X\r\n", nt->OptionalHeader.ImageBase);
-        fprintf(info, "size of image: 0x%X (%lu)\r\n", nt->OptionalHeader.SizeOfImage, (unsigned long)nt->OptionalHeader.SizeOfImage);
-        fprintf(info, "entry point RVA: 0x%X\r\n", nt->OptionalHeader.AddressOfEntryPoint);
-    }
-    fprintf(info, "wait: poll #%lu, elapsed %lu ms (timeout %lu ms, poll interval %lu ms, threshold %lu%% differing bytes)\r\n",
-            (unsigned long)pollIndex, (unsigned long)elapsedMs, (unsigned long)XWA_WAIT_TIMEOUT_MS,
-            (unsigned long)XWA_POLL_MS, (unsigned long)XWA_DECRYPT_DIFF_PCT);
-    if (haveCheck && checkCompared > 0) {
-        unsigned long pct10 = (unsigned long)(((unsigned long long)checkDiff * 1000ull) / checkCompared);
-        fprintf(info, "decryption check: in-memory .text vs on-disk .text (same RVA) compared=%lu diff=%lu (%lu.%lu%%)\r\n",
-                (unsigned long)checkCompared, (unsigned long)checkDiff, pct10 / 10, pct10 % 10);
-    } else {
-        fprintf(info, "decryption check: (not available)\r\n");
-    }
-
-    if (nt) {
-        XwaSection secs[16];
-        int nsec = CollectSections(nt, base, secs, 16);
-        const XwaSection* sText = FindSection(secs, nsec, ".text");
-        const XwaSection* sRdata = FindSection(secs, nsec, ".rdata");
-
-        // first 16 bytes of .text: memory vs disk (the decryption confirmation bytes)
-        if (sText) {
-            uint8_t m16[16] = {0};
-            char memHex[33] = {0}, diskHex[33] = {0};
-            if (IsRangeReadable(base + sText->rva, 16)) memcpy(m16, base + sText->rva, 16);
-            DumpHex16(m16, memHex);
-            if (g_diskPe && (size_t)sText->rawPtr + 16 <= g_diskPeSize) DumpHex16(g_diskPe + sText->rawPtr, diskHex);
-            fprintf(info, ".text  first16 memory: %s\r\n", memHex);
-            fprintf(info, ".text  first16 disk:   %s\r\n", diskHex);
-        }
-
-        fprintf(info, "\r\nsections:\r\n");
-        for (int i = 0; i < nsec; ++i) {
-            char hex[33] = {0};
-            if (IsRangeReadable(base + secs[i].rva, 16)) {
-                DumpHex16(base + secs[i].rva, hex);
-            } else {
-                memset(hex, '0', 32);
-            }
-            fprintf(info, "  %-8s VA=0x%08X RVA=0x%X VirtualSize=0x%X RawPtr=0x%X RawSize=0x%X Characteristics=0x%08X first16=%s",
-                    secs[i].name, secs[i].va, secs[i].rva, secs[i].vsize, secs[i].rawPtr, secs[i].rawSize, secs[i].chars, hex);
-            DWORD d = 0, c = 0;
-            if (g_diskPe && CompareWithDisk(base + secs[i].rva, secs[i].vsize, g_diskPe, g_diskPeSize, secs[i].rawPtr, secs[i].rawSize, &d, &c)) {
-                fprintf(info, " differsFromDisk=%lu/%lu", (unsigned long)d, (unsigned long)c);
-            }
-            if (_stricmp(secs[i].name, ".text") == 0) {
-                fprintf(info, " file: xwa_dump_text.bin (%lu bytes)%s", (unsigned long)wroteText,
-                        (success && wroteText == secs[i].vsize) ? "" : "  [NOT WRITTEN / size mismatch]");
-            } else if (_stricmp(secs[i].name, ".rdata") == 0) {
-                fprintf(info, " file: xwa_dump_rdata.bin (%lu bytes)%s", (unsigned long)wroteRdata,
-                        (success && wroteRdata == secs[i].vsize) ? "" : "  [NOT WRITTEN / size mismatch]");
-            } else {
-                fprintf(info, " (not dumped)");
-            }
-            fprintf(info, "\r\n");
-        }
-    }
-
-    // environment at dump time
-    HMODULE hDdraw = GetModuleHandleA("ddraw.dll");
-    char ddrawPath[MAX_PATH] = {0};
-    if (hDdraw) GetModuleFileNameA(hDdraw, ddrawPath, MAX_PATH);
-    char selfPath[MAX_PATH] = {0};
-    if (g_selfMod) GetModuleFileNameA(g_selfMod, selfPath, MAX_PATH);
-    fprintf(info, "\r\nddraw.dll loaded: %s", hDdraw ? "YES" : "NO");
-    if (hDdraw) fprintf(info, " (base=0x%08X, path=%s)", (unsigned)(uintptr_t)hDdraw, ddrawPath);
-    fprintf(info, "\r\n");
-    fprintf(info, "probe dsound.dll: base=0x%08X path=%s\r\n", (unsigned)(uintptr_t)g_selfMod, selfPath);
-    fprintf(info, "system dsound.dll loaded: %s\r\n", g_ds ? "YES" : "NO");
-    fprintf(info, "DirectSound export called (proxied): %s\r\n", g_dsCalled ? "YES" : "NO (not yet at dump time)");
-    fprintf(info, "log: xwa_dump_log.txt\r\n");
-    fclose(info);
+    fseek(g_info, 0, SEEK_SET);
+    InfoLog("XWA text log probe v2 (dsound.dll) - info\n");
+    InfoLog("time: %04d-%02d-%02d %02d:%02d:%02d\n", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    InfoLog("exe: %s\n", g_exePath);
+    InfoLog("hooks ready: %s\n", g_ready ? "YES" : "NO");
+    InfoLog("calls: FLT=%ld FE=%ld FEL=%ld FEL6=%ld FEP=%ld\n",
+            g_calls[0], g_calls[1], g_calls[2], g_calls[3], g_calls[4]);
+    InfoLog("logged: FLT=%ld FE=%ld FEL=%ld FEL6=%ld FEP=%ld total=%ld\n",
+            g_logged[0], g_logged[1], g_logged[2], g_logged[3], g_logged[4], g_totalLines);
+    InfoLog("directsound export called: %s\n", g_dsCalled ? "YES" : "NO");
+    InfoLog("text log: xwa_text_log.txt\n");
+    InfoLog("---- hook report ----\n%s", g_hookReport);
+    // pad to remove stale trailing text from an earlier longer write
+    for (int i = 0; i < 120; ++i) InfoLog("\n");
+    fflush(g_info);
 }
 
-static void DumpNow(const char* reason, const char* hdrSrc, DWORD elapsedMs, DWORD pollIndex, DWORD checkDiff, DWORD checkCompared) {
-    if (InterlockedExchange(&g_dumpDone, 1) != 0) {
-        LogMsg("[DUMP] already dumped, skip (%s)\n", reason);
-        return;
-    }
-    char exePath[MAX_PATH] = {0};
-    GetModuleFileNameA(NULL, exePath, MAX_PATH);
-    HMODULE hMod = GetModuleHandleA(NULL);
-    uint8_t* base = (uint8_t*)hMod;
-    if (!g_diskPe) LoadDiskPe(exePath);
+// ---------------------------------------------------------------------------
+// hook install thread: wait for SteamStub .text decryption, then patch
+// ---------------------------------------------------------------------------
+static DWORD WINAPI TextHookThread(LPVOID) {
+    static const uint8_t kFltExp[9]  = { 0x83, 0xEC, 0x50, 0x53, 0x57, 0x8B, 0x7C, 0x24, 0x5C };
+    static const uint8_t kFeExp[15]  = { 0x81, 0xEC, 0x2C, 0x08, 0x00, 0x00, 0x53, 0x55, 0x8B, 0xAC, 0x24, 0x3C, 0x08, 0x00, 0x00 };
+    static const uint8_t kFelExp[10] = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x30, 0x08, 0x00, 0x00 };
+    static const uint8_t kFel6Exp[10]= { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x30, 0x08, 0x00, 0x00 };
+    static const uint8_t kFepExp[10] = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x6C, 0x09, 0x00, 0x00 };
 
-    IMAGE_NT_HEADERS* nt = PeHeaderAt(base);
-    if (!nt && g_diskPe) nt = PeHeaderAt(g_diskPe);
-    if (!nt) {
-        LogMsg("[DUMP] FAILED: no PE header (memory or disk)\n");
-        WriteInfoFile(false, "no PE header", hdrSrc, elapsedMs, pollIndex, checkDiff, checkCompared, false, 0, 0);
-        return;
-    }
-
-    XwaSection secs[16];
-    int nsec = CollectSections(nt, base, secs, 16);
-    const XwaSection* sText = FindSection(secs, nsec, ".text");
-    const XwaSection* sRdata = FindSection(secs, nsec, ".rdata");
-    LogMsg("[DUMP] start: reason=%s base=%p imagebase=0x%08X sizeofimage=0x%X entryRVA=0x%X sections=%d\n",
-           reason, base, nt->OptionalHeader.ImageBase, nt->OptionalHeader.SizeOfImage,
-           nt->OptionalHeader.AddressOfEntryPoint, nsec);
-
-    DWORD wroteText = 0, wroteRdata = 0;
-    bool okText = false, okRdata = false;
-
-    if (sText) {
-        DWORD size = sText->vsize;
-        if (IsRangeReadable(base + sText->rva, size)) {
-            FILE* f = NULL;
-            fopen_s(&f, "xwa_dump_text.bin", "wb");
-            if (f) { wroteText = (DWORD)fwrite(base + sText->rva, 1, size, f); fclose(f); }
-            okText = (wroteText == size);
-        } else {
-            LogMsg("[DUMP] .text range NOT readable (VA=0x%08X size=0x%X)\n", sText->va, size);
+    bool ready = false;
+    for (int i = 0; i < 900; ++i) {   // up to 90 s
+        if (memcmp((const void*)(uintptr_t)VA_FLT_STRING, kFltExp, 9) == 0 &&
+            memcmp((const void*)(uintptr_t)VA_FE_DRAWTEXT, kFeExp, 15) == 0) {
+            ready = true;
+            break;
         }
-        LogMsg("[DUMP] wrote xwa_dump_text.bin: %lu bytes (asked %lu) -> %s\n",
-               (unsigned long)wroteText, (unsigned long)size, okText ? "OK" : "FAILED");
-    } else {
-        LogMsg("[DUMP] .text section not found\n");
+        Sleep(100);
+    }
+    if (!ready) {
+        InfoLog("[HOOK] timeout waiting for decrypted .text - hooks NOT installed\n");
+        g_ready = 1;
+        return 0;
     }
 
-    if (sRdata) {
-        DWORD size = sRdata->vsize;
-        if (IsRangeReadable(base + sRdata->rva, size)) {
-            FILE* f = NULL;
-            fopen_s(&f, "xwa_dump_rdata.bin", "wb");
-            if (f) { wroteRdata = (DWORD)fwrite(base + sRdata->rva, 1, size, f); fclose(f); }
-            okRdata = (wroteRdata == size);
-        } else {
-            LogMsg("[DUMP] .rdata range NOT readable (VA=0x%08X size=0x%X)\n", sRdata->va, size);
-        }
-        LogMsg("[DUMP] wrote xwa_dump_rdata.bin: %lu bytes (asked %lu) -> %s\n",
-               (unsigned long)wroteRdata, (unsigned long)size, okRdata ? "OK" : "FAILED");
-    } else {
-        LogMsg("[DUMP] .rdata section not found\n");
+    fopen_s(&g_text, "xwa_text_log.txt", "w");
+    if (g_text) {
+        fprintf(g_text, "=== XWA text log probe v2 ===\n");
+        fprintf(g_text, "# tags: FLT=DrawFlightString(0x434FB0) FE=DrawText(0x557310) FEL=UILabel(0x5575A0) FEL6=Label6(0x557910) FEP=DrawParagraph(0x557B10)\n");
+        fprintf(g_text, "# x/y = text origin (pixels, 640x480 UI space); col = color (FLT: palette index, FE*: 0xAARRGGBB-ish value); h = line/glyph height; f = front-end font index; rect = clipping rect\n");
+        fprintf(g_text, "# one line per unique string (dedupe tag+string); first-seen position\n");
+        fflush(g_text);
     }
+    InfoLog("[HOOK] decrypted .text detected; installing text logging hooks\n");
 
-    bool success = okText && okRdata;
-    WriteInfoFile(success, reason, hdrSrc, elapsedMs, pollIndex, checkDiff, checkCompared, checkCompared > 0, wroteText, wroteRdata);
-    LogMsg("[DUMP] xwa_dump_info.txt written: %s\n", success ? "SUCCESS" : "FAILED");
-    LogMsg("[DUMP] DONE\n");
+    if (g_csInit) EnterCriticalSection(&g_cs);
+    InstallJmpHook(VA_FLT_STRING, kFltExp, 9, (void*)Hook_FlightString, g_trampFlightString, (void**)&g_origFlightString, "FLT", 0, 0);
+    InstallJmpHook(VA_FE_DRAWTEXT, kFeExp, 15, (void*)Hook_FeDrawText, g_trampFeDrawText, (void**)&g_origFeDrawText, "FE", 1, 0);
+    InstallJmpHook(VA_FE_UILABEL, kFelExp, 10, (void*)Hook_FeUiLabel, g_trampFeUiLabel, (void**)&g_origFeUiLabel, "FEL", 2, 0);
+    InstallJmpHook(VA_FE_LABEL6, kFel6Exp, 10, (void*)Hook_FeLabel6, g_trampFeLabel6, (void**)&g_origFeLabel6, "FEL6", 3, 0);
+    InstallJmpHook(VA_FE_PARAGRAPH, kFepExp, 10, (void*)Hook_FeParagraph, g_trampFeParagraph, (void**)&g_origFeParagraph, "FEP", 4, 0);
+    if (g_csInit) LeaveCriticalSection(&g_cs);
+
+    g_ready = 1;
+    InfoLog("[HOOK] text hook install finished\n");
+    WriteInfoSummary();
+    return 0;
 }
 
-static DWORD WINAPI MemDumpThread(LPVOID) {
-    DWORD t0 = GetTickCount();
-    char exePath[MAX_PATH] = {0};
-    GetModuleFileNameA(NULL, exePath, MAX_PATH);
-    HMODULE hMod = GetModuleHandleA(NULL);
-    uint8_t* base = (uint8_t*)hMod;
-    uint8_t* disk = LoadDiskPe(exePath);
-    IMAGE_NT_HEADERS* memNt = PeHeaderAt(base);
-    IMAGE_NT_HEADERS* hdrNt = memNt;
-    const char* hdrSrc = "memory";
-    if (!hdrNt && disk) { hdrNt = PeHeaderAt(disk); hdrSrc = "disk"; }
-    LogMsg("[DUMP] thread start: base=%p diskPe=%s header=%s t=%lu ms\n",
-           base, disk ? "ok" : "missing", hdrSrc, (unsigned long)(GetTickCount() - t0));
-    if (!hdrNt) {
-        LogMsg("[DUMP] FAILED: no PE header (memory or disk)\n");
-        WriteInfoFile(false, "no PE header", hdrSrc, 0, 0, 0, 0, false, 0, 0);
-        return 0;
-    }
-
-    XwaSection secs[16];
-    int nsec = CollectSections(hdrNt, base, secs, 16);
-    const XwaSection* sText = FindSection(secs, nsec, ".text");
-    const XwaSection* sRdata = FindSection(secs, nsec, ".rdata");
-    if (!sText) {
-        LogMsg("[DUMP] FAILED: .text section not found in PE header\n");
-        WriteInfoFile(false, ".text section not found", hdrSrc, 0, 0, 0, 0, false, 0, 0);
-        return 0;
-    }
-    LogMsg("[DUMP] .text  VA=0x%08X RVA=0x%X VS=0x%X RAW=0x%X RS=0x%X\n",
-           sText->va, sText->rva, sText->vsize, sText->rawPtr, sText->rawSize);
-    if (sRdata) {
-        LogMsg("[DUMP] .rdata VA=0x%08X RVA=0x%X VS=0x%X RAW=0x%X RS=0x%X\n",
-               sRdata->va, sRdata->rva, sRdata->vsize, sRdata->rawPtr, sRdata->rawSize);
-    } else {
-        LogMsg("[DUMP] WARNING: .rdata section not found\n");
-    }
-
-    bool canCompare = (disk != NULL);
-    if (!canCompare) {
-        LogMsg("[DUMP] on-disk exe not readable - falling back to DirectSoundCreate + 8s trigger\n");
-        for (DWORD el = 0; el < XWA_WAIT_TIMEOUT_MS; el = GetTickCount() - t0) {
-            if (g_dsCalled && el >= 8000) {
-                DumpNow("fallback: DirectSoundCreate proxied + 8s (no disk comparison)", hdrSrc, el, 0, 0, 0);
-                return 0;
-            }
-            Sleep(XWA_POLL_MS);
-        }
-        LogMsg("[DUMP] timeout %lu ms (fallback trigger not reached)\n", (unsigned long)XWA_WAIT_TIMEOUT_MS);
-        WriteInfoFile(false, "timeout: fallback trigger not reached", hdrSrc, XWA_WAIT_TIMEOUT_MS, 0, 0, 0, false, 0, 0);
-        return 0;
-    }
-
-    DWORD pollIndex = 0;
-    DWORD lastLogMs = 0;
-    DWORD lastDiff = 0, lastCompared = 0;
-    bool prevConfirmed = false;
-    DWORD firstConfirmPoll = 0, firstConfirmMs = 0;
-    DWORD firstConfirmDiff = 0, firstConfirmCompared = 0;
-
+// background: refresh info summary every 3 s (counters) and flush text log
+static DWORD WINAPI InfoThread(LPVOID) {
     while (true) {
-        DWORD elapsed = GetTickCount() - t0;
-        if (elapsed >= XWA_WAIT_TIMEOUT_MS) break;
-
-        DWORD diff = 0, compared = 0;
-        bool readable = CompareWithDisk(base + sText->rva, sText->vsize, disk, g_diskPeSize,
-                                        sText->rawPtr, sText->rawSize, &diff, &compared);
-        DWORD pct = 0;
-        if (readable && compared > 0) {
-            pct = (DWORD)(((unsigned long long)diff * 100ull) / compared);
-            lastDiff = diff;
-            lastCompared = compared;
-        }
-        bool confirmed = readable && compared >= XWA_MIN_COMPARE_BYTES && pct >= XWA_DECRYPT_DIFF_PCT;
-
-        if (confirmed && prevConfirmed) {
-            LogMsg("[DUMP] decryption CONFIRMED: poll #%lu elapsed=%lu ms diff=%lu/%lu (%lu%%) [first seen poll #%lu at %lu ms: %lu/%lu]\n",
-                   (unsigned long)pollIndex, (unsigned long)elapsed, (unsigned long)diff, (unsigned long)compared, (unsigned long)pct,
-                   (unsigned long)firstConfirmPoll, (unsigned long)firstConfirmMs,
-                   (unsigned long)firstConfirmDiff, (unsigned long)firstConfirmCompared);
-            char reason[256];
-            sprintf_s(reason, ".text decryption confirmed vs on-disk bytes: diff %lu/%lu (%lu%%) at poll #%lu, %lu ms",
-                      (unsigned long)diff, (unsigned long)compared, (unsigned long)pct,
-                      (unsigned long)pollIndex, (unsigned long)elapsed);
-            DumpNow(reason, hdrSrc, elapsed, pollIndex, diff, compared);
-            return 0;
-        }
-        if (confirmed && !prevConfirmed) {
-            firstConfirmPoll = pollIndex;
-            firstConfirmMs = elapsed;
-            firstConfirmDiff = diff;
-            firstConfirmCompared = compared;
-            LogMsg("[DUMP] decryption candidate: poll #%lu elapsed=%lu ms diff=%lu/%lu (%lu%%) - waiting for next poll to re-confirm\n",
-                   (unsigned long)pollIndex, (unsigned long)elapsed, (unsigned long)diff, (unsigned long)compared, (unsigned long)pct);
-        }
-        prevConfirmed = confirmed;
-
-        if (pollIndex == 0 || (elapsed - lastLogMs) >= 5000) {
-            LogMsg("[DUMP] waiting for decryption... poll #%lu elapsed=%lu ms readable=%d compared=%lu diff=%lu (%lu%%)\n",
-                   (unsigned long)pollIndex, (unsigned long)elapsed, (int)readable,
-                   (unsigned long)compared, (unsigned long)diff, (unsigned long)pct);
-            lastLogMs = elapsed;
-        }
-        Sleep(XWA_POLL_MS);
-        ++pollIndex;
+        Sleep(3000);
+        if (!g_ready) continue;
+        if (g_csInit) EnterCriticalSection(&g_cs);
+        if (g_text) fflush(g_text);
+        WriteInfoSummary();
+        if (g_csInit) LeaveCriticalSection(&g_cs);
     }
-
-    DWORD finalDiff = 0, finalCompared = 0;
-    bool readable = CompareWithDisk(base + sText->rva, sText->vsize, disk, g_diskPeSize,
-                                    sText->rawPtr, sText->rawSize, &finalDiff, &finalCompared);
-    if (readable) { lastDiff = finalDiff; lastCompared = finalCompared; }
-    LogMsg("[DUMP] TIMEOUT after %lu ms (%lu polls): .text decryption NOT confirmed (readable=%d diff=%lu/%lu)\n",
-           (unsigned long)(GetTickCount() - t0), (unsigned long)pollIndex, (int)readable,
-           (unsigned long)lastDiff, (unsigned long)lastCompared);
-    char reason[256];
-    sprintf_s(reason, "timeout: .text decryption not confirmed within %lu ms (last diff %lu/%lu)",
-              (unsigned long)XWA_WAIT_TIMEOUT_MS, (unsigned long)lastDiff, (unsigned long)lastCompared);
-    WriteInfoFile(false, reason, hdrSrc, GetTickCount() - t0, pollIndex, lastDiff, lastCompared, lastCompared > 0, 0, 0);
-    LogMsg("[DUMP] FAILED (xwa_dump_info.txt written)\n");
     return 0;
 }
 
@@ -530,16 +460,21 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         g_selfMod = hMod;
-        fopen_s(&g_log, "xwa_dump_log.txt", "w");
-        LogMsg("=== XWA memory dump probe v1 (dsound.dll proxy: pure forwarding + SteamStub memory dump) ===\n");
-        char exe[MAX_PATH] = {0};
-        GetModuleFileNameA(NULL, exe, MAX_PATH);
-        LogMsg("[INFO] exe=%s\n", exe);
+        InitializeCriticalSection(&g_cs);
+        g_csInit = true;
+        fopen_s(&g_info, "xwa_textlog_info.txt", "w");
+        GetModuleFileNameA(NULL, g_exePath, MAX_PATH);
+        InfoLog("=== XWA text log probe v2 (dsound.dll proxy: pure forwarding + read-only text logging hooks) ===\n");
+        InfoLog("[INFO] exe=%s\n", g_exePath);
         LoadSystemDSound();
-        CreateThread(NULL, 0, MemDumpThread, NULL, 0, NULL);
-        LogMsg("[DUMP] memory dump thread started (waits for .text decryption)\n");
+        CreateThread(NULL, 0, TextHookThread, NULL, 0, NULL);
+        CreateThread(NULL, 0, InfoThread, NULL, 0, NULL);
     } else if (reason == DLL_PROCESS_DETACH) {
-        if (g_log) { fclose(g_log); g_log = NULL; }
+        if (g_csInit) EnterCriticalSection(&g_cs);
+        if (g_ready) WriteInfoSummary();
+        if (g_text) { fflush(g_text); fclose(g_text); g_text = NULL; }
+        if (g_info) { fclose(g_info); g_info = NULL; }
+        if (g_csInit) LeaveCriticalSection(&g_cs);
     }
     return TRUE;
 }
