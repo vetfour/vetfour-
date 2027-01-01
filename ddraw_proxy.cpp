@@ -1,4 +1,10 @@
-// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v16 — dsound.dll proxy (x86)
+// X-Wing (XWING95 / Collector's Series, 1998) Korean patch v17 — dsound.dll proxy (x86)
+// v17 = v16 + real cause of the (0,0) overlap fixed: 0x46EA10's clipped-text path draws
+//       into a 640x44 scratch strip at (0,0) and then copies it to the real screen spot
+//       (0x46DDB0 -> 0x477260). When the current 8-bit surface is that scratch strip,
+//       the Korean bitmap is now drawn at strip (0,0) un-clipped (the game's copy places
+//       it and clips it); the old HIT8FIX guessed screen coordinate was drawn on the
+//       strip at row 72 -> out of the strip and the original English was still copied.
 // v16 = v15 + 4 number templates (Space Objects Destroyed: #, Proving Ground Run (Level #),
 //       Transport Group * was not Destroyed., * was not Destroyed.) + dict 3699 -> 3765 lines
 //       (Satellites briefing/inflight wrap lines, debrief failure lines, training level lines,
@@ -800,6 +806,10 @@ static DWORD WINAPI MemDumpThread(LPVOID) {
 #define XW_ADDR_CLIP_TOP      0x004FC4ECu
 #define XW_ADDR_CLIP_WIDTH    0x004FC4F0u
 #define XW_ADDR_CLIP_HEIGHT   0x004FC4E4u
+// v17: 0x46EA10 clipped-text scratch strip (created at 0x46D630 via 0x477CB0(0x6E00,0x1000))
+#define XW_ADDR_SCRATCH_HANDLE 0x004FC4F4u
+#define XW_ADDR_RES_PTR_TABLE  0x00607540u
+#define XW_SCRATCH_BYTES       0x6E00u
 #define XW_ADDR_DRAWCHAR_SLOT 0x0062AFF8u
 
 typedef void  (__cdecl *DrawColoredStringFn)(const char* s);
@@ -1332,6 +1342,56 @@ static bool Draw8bitKorean(const std::wstring& ko, int x, int y, uint8_t color, 
     return true;
 }
 
+// v17: the 0x46EA10 clipped-text path swaps [0x5BECB8] for this scratch strip (handle
+// 0x4FC4F4, 0x6E00 = 28,160 bytes = 640 x 44 rows) while it draws the string at (0,0),
+// then restores the screen and copies strip (0,0,w,h) to the real (x,y) (0x46DDB0).
+static uint8_t* GetScratchSurfacePtr() {
+    uint16_t h = *(uint16_t*)(uintptr_t)XW_ADDR_SCRATCH_HANDLE;
+    if (h == 0) return NULL;
+    uint8_t* p = *(uint8_t**)(uintptr_t)(XW_ADDR_RES_PTR_TABLE + (uint32_t)h * 4u);
+    if ((uintptr_t)p < 0x10000u) return NULL;
+    return p;
+}
+
+// Draw the Korean bitmap into the scratch strip at (0,0), ignoring the screen clip
+// rectangle (the game's own strip copy clips to the real position). The strip is only
+// 44 rows tall and the wrapper copies just the text height (rawH) from row 0, so centre
+// the ink rows inside [0, rawH).
+static bool Draw8bitKoreanStrip(const std::wstring& ko, uint8_t color, int bmode, int bpx, int textH) {
+    g_last8Width = 0;
+    const TextBitmap* bmp = GetTextBitmap(ko, bpx, bmode);
+    if (!bmp) return false;
+    uint8_t* surface = *(uint8_t**)(uintptr_t)XW_ADDR_8B_SURFACE;
+    uint32_t pitch = *(uint32_t*)(uintptr_t)XW_ADDR_8B_PITCH;
+    if (!surface || (uintptr_t)surface < 0x10000u) return false;
+    if (pitch < 320 || pitch > 1024) return false;
+    int rows = (int)(XW_SCRATCH_BYTES / pitch);
+    if (rows < 24) return false;
+    if (!IsRangeWritable(surface, (size_t)pitch * (size_t)rows)) return false;
+    int first = -1, last = -1;
+    for (int by = 0; by < bmp->h; ++by) {
+        const uint8_t* mrow = &bmp->mask[(size_t)by * bmp->w];
+        for (int bx = 0; bx < bmp->w; ++bx) if (mrow[bx]) { if (first < 0) first = by; last = by; }
+    }
+    if (first < 0) return false;
+    int inkH = last - first + 1;
+    int fitH = textH; if (fitH < 8) fitH = 8; if (fitH > rows) fitH = rows;
+    int yoff = (fitH - inkH) / 2 - first;
+    if (inkH > fitH) yoff = -first;
+    for (int by = 0; by < bmp->h; ++by) {
+        int dy = by + yoff;
+        if (dy < 0 || dy >= fitH) continue;
+        uint8_t* dstRow = surface + (size_t)dy * pitch;
+        const uint8_t* mrow = &bmp->mask[(size_t)by * bmp->w];
+        for (int bx = 0; bx < bmp->w && bx < (int)pitch; ++bx) {
+            if (!mrow[bx]) continue;
+            dstRow[bx] = color;
+        }
+    }
+    g_last8Width = bmp->textW;
+    return true;
+}
+
 static bool StartsWithKey(const char* s, const std::string& key) {
     if (!s || key.empty()) return false;
     while (*s && (unsigned char)*s <= ' ') ++s;
@@ -1372,9 +1432,25 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
         std::string key;
         const std::wstring* ko = LookupDict8(s, &key);
         if (ko) {
-            // v15: a wrapped briefing line occasionally arrives at x=0,y=0 and is never drawn
-            // at its real position (blank line in the page). Put it one line under the last
-            // line drawn in the same font size.
+            // v17: clipped-text strip path of 0x46EA10. The game calls the blitter at
+            // (0,0) while [0x5BECB8] is the 640x44 scratch strip, then copies the strip
+            // to the real screen spot (0x46DDB0). Draw Korean at strip (0,0) so the
+            // game's copy places it — and skip the original English.
+            uint8_t* scr = GetScratchSurfacePtr();
+            uint8_t* cur = *(uint8_t**)(uintptr_t)XW_ADDR_8B_SURFACE;
+            if (scr && cur == scr && x == 0 && y == 0) {
+                if (Draw8bitKoreanStrip(*ko, col, bmode, bpx, rawH)) {
+                    g_active8.active = false;
+                    std::string esc; EscapeForLogStr(s, &esc);
+                    char pre[160];
+                    sprintf_s(pre, sizeof(pre), "[HIT8STRIP] (raw 0,0) col=%u h=%d px=%d \"", (unsigned)col, rawH, bpx);
+                    LogTextOnce(std::string(pre) + esc + "\" -> \"" + WideToUtf8Str(*ko) + "\"");
+                    return;
+                }
+            }
+            // v15 fallback: a wrapped briefing line occasionally arrives at x=0,y=0 on the
+            // screen surface and is never drawn at its real position. Put it one line under
+            // the last line drawn in the same font size.
             bool fix00 = false;
             if (x == 0 && y == 0 && rawH >= 17 && rawH <= 19 && g_last8h == rawH &&
                 g_last8x >= 16 && g_last8y >= 16 && g_last8y < 300) {
@@ -1590,7 +1666,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
-        LogMsg("=== X-Wing Korean patch v16 (joy bridge v6 + 16b HUD + 8b menu/briefing + v16 dict) ===\n");
+        LogMsg("=== X-Wing Korean patch v17 (joy bridge v6 + 16b HUD + 8b menu/briefing + v17 dict) ===\n");
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
