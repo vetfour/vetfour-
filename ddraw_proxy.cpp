@@ -411,7 +411,7 @@ static void SelfDInput() {
         Log("[SELF] DI5: DirectInputCreateA(0x0500) -> hr=0x%08X pdi=%p", (unsigned)hr, (void*)pdi);
         if (SUCCEEDED(hr) && pdi) {
             g_devCount = 0;
-            hr = pdi->EnumDevices(DIDEVTYPE_JOYSTICK, DiEnumCb, NULL, DIEDFL_ATTACHEDONLY);
+            hr = pdi->EnumDevices(4 /* DIDEVTYPE_JOYSTICK (legacy DirectInput 5 value) */, DiEnumCb, NULL, DIEDFL_ATTACHEDONLY);
             Log("[SELF] DI5: EnumDevices(DIDEVTYPE_JOYSTICK=4, ATTACHEDONLY) -> hr=0x%08X count=%d", (unsigned)hr, g_devCount);
             LogDevList("DI5", g_devCount);
             pdi->Release();
