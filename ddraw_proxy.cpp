@@ -323,16 +323,27 @@ static void GlobalsStr(char* out, size_t n) {
 // ===========================================================================
 static bool EnsureHiddenWindow() {
     if (g_hwnd) return true;
+    // user32.dll is resolved at runtime (the build links no user32.lib)
+    typedef ATOM (WINAPI *PFN_RegisterClassExA)(const WNDCLASSEXA*);
+    typedef HWND (WINAPI *PFN_CreateWindowExA)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+    typedef LRESULT (WINAPI *PFN_DefWindowProcA)(HWND, UINT, WPARAM, LPARAM);
+    HMODULE hu = GetModuleHandleA("user32.dll");
+    if (!hu) hu = LoadLibraryA("user32.dll");
+    if (!hu) { Log("[DI8] user32.dll not available - hidden window not created"); return false; }
+    PFN_RegisterClassExA pReg = (PFN_RegisterClassExA)(void*)GetProcAddress(hu, "RegisterClassExA");
+    PFN_CreateWindowExA pCrt = (PFN_CreateWindowExA)(void*)GetProcAddress(hu, "CreateWindowExA");
+    PFN_DefWindowProcA pDef = (PFN_DefWindowProcA)(void*)GetProcAddress(hu, "DefWindowProcA");
+    if (!pReg || !pCrt || !pDef) { Log("[DI8] user32 window functions not found"); return false; }
     HINSTANCE hi = GetModuleHandleA(NULL);
     WNDCLASSEXA wc; ZeroMemory(&wc, sizeof(wc));
     wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = DefWindowProcA;
+    wc.lpfnWndProc = (WNDPROC)pDef;
     wc.hInstance = hi;
     wc.lpszClassName = "XWAJoyBridgeWnd";
-    ATOM a = RegisterClassExA(&wc);
+    ATOM a = pReg(&wc);
     DWORD e = GetLastError();
     if (!a && e != ERROR_CLASS_ALREADY_EXISTS) { Log("[DI8] RegisterClassExA failed err=%lu", e); return false; }
-    g_hwnd = CreateWindowExA(0, "XWAJoyBridgeWnd", "xwa_joybridge", WS_OVERLAPPED, 0, 0, 0, 0, NULL, NULL, hi, NULL);
+    g_hwnd = pCrt(0, "XWAJoyBridgeWnd", "xwa_joybridge", WS_OVERLAPPED, 0, 0, 0, 0, NULL, NULL, hi, NULL);
     if (!g_hwnd) { Log("[DI8] CreateWindowExA(hidden) failed err=%lu", GetLastError()); return false; }
     Log("[DI8] hidden window created hwnd=%p class=XWAJoyBridgeWnd", (void*)g_hwnd);
     return true;
