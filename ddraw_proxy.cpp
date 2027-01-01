@@ -1,6 +1,24 @@
 // ============================================================================
-// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v6
+// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v7
 // dsound.dll proxy (x86)
+//
+// v7 = v6 (everything below preserved) + two additions:
+//      1. xwa_korean_dict.tsv v7 (data only, loader unchanged): the two overlaps seen
+//         on the Video Options photo are fixed ("Video Display Driver" -> "비디오 드라이버",
+//         "Dim" -> "어둠") and 27 safe fixed MISS_FE strings from the 2027-01-02 logs are
+//         appended (Remap Joystick Buttons screen, option values Zero/One/Two) -> 4,047 entries.
+//      2. IN-FLIGHT (FLT) KOREAN TEXT: inline hook on 0x00434FB0 DrawFlightString plus
+//         its own dictionary xwa_korean_flt_dict.tsv and the xwa_kr.ini switch
+//         ([xwa_kr] enable_flt=1|0, log_flt=1|0; missing file = 1/1; the ini mtime is
+//         re-checked every second so editing it rolls the flight text back to English
+//         within ~1 s, without restarting and without touching the front-end Korean).
+//         - software flight path ([0x77330C]==0): Korean block blitted into the 16-bpp
+//           flight framebuffer (base [0x6002BC], pitch [0x80DC58]) with the game's
+//           palette colour and text clip rect, cursor advanced;
+//         - 3D hardware text queue path ([0x77330C]!=0, the normal XWA "3D Hardware = Yes"
+//           setup): the game draws its own 8-px glyph atlas through D3D quads, so the hook
+//           is DIAGNOSTIC ONLY there ([FLT_PATH] + [FLT_HIT] mode=HW-DIAG(not drawn)) and
+//           the original English string passes through untouched.
 //
 // v6 = v5 (v4 FF2 joystick bridge 100% unchanged + FRONT-END KOREAN TEXT OUTPUT:
 //      FE 0x557310, FEL 0x5575A0, FEL6 0x557910, FEP 0x557B10 hooks; dictionary
@@ -114,7 +132,7 @@
 #define VA_JOY_NUMBUTTONS     0x009F689Au   // byte[2]   slot number of buttons
 #define VA_JOY_MAIN_INDEX     0x009F691Eu   // byte      main controller index
 
-#define LOG_VER               "v6"
+#define LOG_VER               "v7"
 #define DETAIL_LIMIT          48            // detailed [GAME] lines per API
 
 // ---- virtual joystick identity (id 0) -------------------------------------
@@ -1293,6 +1311,146 @@ static const std::wstring* LookupKo(const char* s, std::string* keyOut) {
     return NULL;
 }
 
+// ===========================================================================
+// v7: xwa_kr.ini SETTINGS + SEPARATE FLIGHT (FLT) DICTIONARY
+//
+//   xwa_kr.ini   [xwa_kr]  enable_flt=1|0   log_flt=1|0
+//       * missing file -> enable_flt=1, log_flt=1
+//       * the file's last-write time is checked every second: saving the ini while the
+//         game runs takes effect in ~1 s.  enable_flt=0 makes the FLT hook forward
+//         100% to the original function (in-flight text back to English; the front-end
+//         FE/FEL/FEL6/FEP Korean stays as it is).
+//   xwa_korean_flt_dict.tsv   UTF-8 EN<TAB>KO, same comment rule as the FE dictionary
+//       (a '#' line is a comment only when it has no TAB).
+// ===========================================================================
+#define KRINI_FN    "xwa_kr.ini"
+#define FLTDICT_FN  "xwa_korean_flt_dict.tsv"
+
+static volatile LONG g_enableFlt = 1;
+static volatile LONG g_logFlt = 1;
+static volatile LONG g_fltCalls = 0;
+static volatile LONG g_fltHits = 0;
+static volatile LONG g_fltDrawn = 0;
+static volatile LONG g_fltDiag = 0;
+static volatile LONG g_fltMisses = 0;
+static bool g_iniHaveStamp = false;
+static FILETIME g_iniStamp = { 0, 0 };
+
+static bool KrIniStamp(FILETIME* ft) {
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExA(KRINI_FN, GetFileExInfoStandard, &fad)) return false;
+    *ft = fad.ftLastWriteTime;
+    return true;
+}
+
+static void LoadKrIni(bool initial) {
+    if (KrIniStamp(&g_iniStamp)) g_iniHaveStamp = true; else g_iniHaveStamp = false;
+    FILE* f = NULL;
+    fopen_s(&f, KRINI_FN, "rb");
+    if (!f) {
+        g_enableFlt = 1;
+        g_logFlt = 1;
+        TLog("[INI] %s %s - using defaults: enable_flt=1 log_flt=1", KRINI_FN, initial ? "not found" : "removed");
+        return;
+    }
+    LONG enable = 1, logf = 1;
+    char line[1024];
+    bool first = true, inSection = true;
+    while (fgets(line, sizeof(line), f)) {
+        char* p = line;
+        if (first) {
+            first = false;
+            if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) p += 3;
+        }
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == '[') { inSection = (strstr(p, "xwa_kr") != NULL); continue; }
+        if (!inSection) continue;
+        if (*p == ';' || *p == '#' || *p == '\r' || *p == '\n' || *p == 0) continue;
+        char* eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char* kend = eq;
+        while (kend > p && (kend[-1] == ' ' || kend[-1] == '\t')) --kend;
+        *kend = 0;
+        char* v = eq + 1;
+        while (*v == ' ' || *v == '\t') ++v;
+        int iv = atoi(v);
+        if (_stricmp(p, "enable_flt") == 0) enable = (iv != 0) ? 1 : 0;
+        else if (_stricmp(p, "log_flt") == 0) logf = (iv != 0) ? 1 : 0;
+    }
+    fclose(f);
+    g_enableFlt = enable;
+    g_logFlt = logf;
+    TLog("[INI] %s %s: enable_flt=%ld log_flt=%ld", KRINI_FN, initial ? "loaded" : "changed on disk -> reloaded", enable, logf);
+}
+
+static void CheckKrIniReload() {
+    FILETIME ft;
+    bool have = KrIniStamp(&ft);
+    if (!have) {
+        if (g_iniHaveStamp) { g_iniHaveStamp = false; LoadKrIni(false); }
+        return;
+    }
+    if (!g_iniHaveStamp) { g_iniHaveStamp = true; g_iniStamp = ft; LoadKrIni(false); return; }
+    if (CompareFileTime(&ft, &g_iniStamp) != 0) { g_iniStamp = ft; LoadKrIni(false); }
+}
+
+static std::unordered_map<std::string, std::wstring> g_fltDict;
+static int g_fltDictCount = 0;
+static bool g_fltDictLoaded = false;
+
+static void LoadFltDictionary() {
+    g_fltDict.clear();
+    g_fltDictCount = 0;
+    g_fltDictLoaded = false;
+    FILE* f = NULL;
+    fopen_s(&f, FLTDICT_FN, "rb");
+    if (!f) {
+        TLog("[FLTDICT] %s not found - in-flight (FLT) text stays English", FLTDICT_FN);
+        return;
+    }
+    char line[4096];
+    bool first = true;
+    while (fgets(line, sizeof(line), f)) {
+        std::string s(line);
+        if (first && s.size() >= 3 && (unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB && (unsigned char)s[2] == 0xBF)
+            s = s.substr(3);
+        first = false;
+        while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
+        if (s.empty()) continue;
+        size_t tab = s.find('\t');
+        if (s[0] == '#' && tab == std::string::npos) continue;
+        if (tab == std::string::npos) continue;
+        std::string en = s.substr(0, tab);
+        std::string ko = s.substr(tab + 1);
+        if (en.empty() || ko.empty()) continue;
+        std::wstring w = Utf8ToWide(ko);
+        if (w.empty()) continue;
+        g_fltDict[en] = w;
+        ++g_fltDictCount;
+    }
+    fclose(f);
+    g_fltDictLoaded = g_fltDictCount > 0;
+    TLog("[FLTDICT] loaded %d entries from %s", g_fltDictCount, FLTDICT_FN);
+}
+
+static const std::wstring* LookupFltKo(const char* s, std::string* keyOut) {
+    if (!s || !*s || g_fltDict.empty()) return NULL;
+    std::string raw(s);
+    while (!raw.empty() && (raw.back() == ' ' || raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
+    if (!raw.empty()) {
+        std::unordered_map<std::string, std::wstring>::iterator it = g_fltDict.find(raw);
+        if (it != g_fltDict.end() && HasHangulW(it->second)) { if (keyOut) *keyOut = raw; return &it->second; }
+    }
+    std::string k;
+    CleanKey(s, &k);
+    if (!k.empty()) {
+        std::unordered_map<std::string, std::wstring>::iterator jt = g_fltDict.find(k);
+        if (jt != g_fltDict.end() && HasHangulW(jt->second)) { if (keyOut) *keyOut = k; return &jt->second; }
+    }
+    return NULL;
+}
+
 // ---------------------------------------------------------------- GDI text block cache
 struct KoBlock {
     int w;          // bitmap width  (textW + 2)
@@ -1661,11 +1819,12 @@ static void LogMissOnce(int tag, const char* s) {
 }
 
 static void TextSummary() {
-    TLog("[TSUM] ready=%d dict=%d blocks=%d | calls FE=%ld FEL=%ld FEL6=%ld FEP=%ld | hits FE=%ld FEL=%ld FEL6=%ld FEP=%ld | misses FE=%ld FEL=%ld FEL6=%ld FEP=%ld",
+    TLog("[TSUM] ready=%d dict=%d blocks=%d | calls FE=%ld FEL=%ld FEL6=%ld FEP=%ld | hits FE=%ld FEL=%ld FEL6=%ld FEP=%ld | misses FE=%ld FEL=%ld FEL6=%ld FEP=%ld | FLT fltdict=%d enable_flt=%ld log_flt=%ld calls=%ld hits=%ld drawn=%ld diag=%ld misses=%ld",
          (int)g_textReady, g_dictCount, (int)g_blocks.size(),
          g_tcalls[0], g_tcalls[1], g_tcalls[2], g_tcalls[3],
          g_thits[0], g_thits[1], g_thits[2], g_thits[3],
-         g_tmisses[0], g_tmisses[1], g_tmisses[2], g_tmisses[3]);
+         g_tmisses[0], g_tmisses[1], g_tmisses[2], g_tmisses[3],
+         g_fltDictCount, g_enableFlt, g_logFlt, g_fltCalls, g_fltHits, g_fltDrawn, g_fltDiag, g_fltMisses);
 }
 
 // ---------------------------------------------------------------- hooks (FE/FEL/FEL6/FEP)
@@ -1811,6 +1970,284 @@ static int __cdecl Hook_FeParagraph(int font, const char* s, const RECT* rc, uns
     return g_origFeParagraph ? g_origFeParagraph(font, s, rc, color, a5, a6, start, end) : 0;
 }
 
+// ===========================================================================
+// v7: IN-FLIGHT (FLT) KOREAN TEXT — inline hook on 0x00434FB0 DrawFlightString
+//
+// 0x00434FB0 (__cdecl, 1 arg: const char* s, 136 callers) walks the string, turns the
+// colour codes (0xFE xx / bytes < 0x10) into the palette index [0x7CAB5A], does space
+// word-wrap against the right bound [0x80DC50] and calls the char routine through
+// [0x7C9DB0].  That pointer is chosen once in 0x4348C0 from the 3D hardware flag
+// [0x77330C]:
+//   [0x77330C] == 0 -> 0x4D2A40 (software 2D): writes 16-bpp RGB565 pixels directly
+//                     into the flight framebuffer: base [0x6002BC] + y*pitch [0x80DC58]
+//                     + x*2, rows [0x7D4B6C]; colour = palette table 0x8D9420[idx*2];
+//                     cursor [0x910E00]/[0x910DFA]; clip rect [0x7C9DA0]..[0x80DC50],
+//                     [0x917E54]..[0x9109C4].
+//   [0x77330C] != 0 -> 0x4D2F10 (3D hardware): queues {color, x, y, width, char} into
+//                     the 3D text queue 0x7CAB60 (flushed by 0x450960 -> 0x452440 D3D
+//                     glyph quads); x/y = [0x8052B4]/[0x8052B6] offset + cursor; the
+//                     glyphs come from the game's own 8-px bitmap font atlas.
+// XWA's Video Options in this setup has "3D Hardware = Yes", so in flight the game takes
+// the 3D queue path.  Korean glyphs cannot be made there safely, so v7 is diagnostic
+// only on that path and the original English passes through.  On the software path the
+// Korean block is blitted into the framebuffer exactly like the FE renderer does.
+// ===========================================================================
+#define VA_FLT_DRAWSTRING  0x00434FB0u
+#define VA_FLT_CURSORX     0x00910E00u   // short: cursor X (word)
+#define VA_FLT_CURSORY     0x00910DFAu   // short: cursor Y (word)
+#define VA_FLT_COLIDX      0x007CAB5Au   // byte: palette index of the current text colour
+#define VA_FLT_COLOR32     0x0091AB68u   // dword: same colour packed for the 3D queue
+#define VA_FLT_LINEH       0x007B7002u   // byte: line height (8 in flight)
+#define VA_FLT_FONTMODE    0x0080B614u   // byte: 0=16px 1=12px 2=10px
+#define VA_FLT_GLYPHH      0x008052A8u   // word: glyph cell height
+#define VA_FLT_HWFLAG      0x0077330Cu   // dword: 1 = 3D hardware queue path, 0 = software 2D path
+#define VA_FLT_SWDRAWCHAR  0x007C9DB0u   // dword: current char routine pointer
+#define VA_FLT_OFFX        0x008052B4u   // word: 3D text offset X (0x4349F0)
+#define VA_FLT_OFFY        0x008052B6u   // word: 3D text offset Y
+#define VA_FLT_BND_L       0x007C9DA0u   // word: text clip left
+#define VA_FLT_BND_R       0x0080DC50u   // word: text clip right
+#define VA_FLT_BND_T       0x00917E54u   // word: text clip top
+#define VA_FLT_BND_B       0x009109C4u   // word: text clip bottom
+#define VA_FLT_PAL565      0x008D9420u   // WORD[256] palette index -> RGB565
+#define VA_FLT_PAL_ALT     0x006002A4u   // byte (compared against palette values >= 0x40)
+#define VA_FLT_PAL_MAP     0x005B6800u   // byte[256] remap table for palette values >= 0x40
+#define VA_FLT_SW_BASE     0x006002BCu   // dword: software flight framebuffer base (16 bpp)
+#define VA_FLT_SW_PITCH    0x0080DC58u   // dword: bytes per row of that framebuffer
+#define VA_FLT_SW_HEIGHT   0x007D4B6Cu   // dword: rows of that framebuffer
+
+typedef void (__cdecl *FltDrawStringFn)(const char* s);
+static FltDrawStringFn g_origFltDrawString = NULL;
+static uint8_t g_trampFltDrawString[32];
+
+static std::unordered_map<std::string, int> g_fltHitSeen;
+static std::unordered_map<std::string, int> g_fltMissSeen;
+static int g_fltMissLogged = 0;
+static bool g_fltPathLogged = false;
+
+static bool FltReadU8(uint32_t va, uint32_t* out) {
+    const void* p = (const void*)(uintptr_t)va;
+    if (IsBadReadPtr(p, 1)) return false;
+    *out = (uint32_t)*(const uint8_t*)p;
+    return true;
+}
+static bool FltReadU16(uint32_t va, uint32_t* out) {
+    const void* p = (const void*)(uintptr_t)va;
+    if (IsBadReadPtr(p, 2)) return false;
+    *out = (uint32_t)*(const uint16_t*)p;
+    return true;
+}
+static bool FltReadS16(uint32_t va, int* out) {
+    const void* p = (const void*)(uintptr_t)va;
+    if (IsBadReadPtr(p, 2)) return false;
+    *out = (int)*(const int16_t*)p;
+    return true;
+}
+
+// one line: the real surface / format / coordinates the game uses for flight text
+static void FltLogPathOnce() {
+    if (g_fltPathLogged) return;
+    g_fltPathLogged = true;
+    uint32_t hw = 0xFFFFFFFFu, drawchar = 0, base = 0, pitch = 0, height = 0;
+    ReadDword(VA_FLT_HWFLAG, &hw);
+    ReadDword(VA_FLT_SWDRAWCHAR, &drawchar);
+    ReadDword(VA_FLT_SW_BASE, &base);
+    ReadDword(VA_FLT_SW_PITCH, &pitch);
+    ReadDword(VA_FLT_SW_HEIGHT, &height);
+    uint32_t lineH = 0, mode = 0, gh = 0, offx = 0, offy = 0, pal = 0;
+    FltReadU8(VA_FLT_LINEH, &lineH);
+    FltReadU8(VA_FLT_FONTMODE, &mode);
+    FltReadU16(VA_FLT_GLYPHH, &gh);
+    FltReadU16(VA_FLT_OFFX, &offx);
+    FltReadU16(VA_FLT_OFFY, &offy);
+    FltReadU8(VA_FLT_COLIDX, &pal);
+    int cx = 0, cy = 0, bl = 0, br = 0, bt = 0, bb = 0;
+    FltReadS16(VA_FLT_CURSORX, &cx);
+    FltReadS16(VA_FLT_CURSORY, &cy);
+    FltReadS16(VA_FLT_BND_L, &bl);
+    FltReadS16(VA_FLT_BND_R, &br);
+    FltReadS16(VA_FLT_BND_T, &bt);
+    FltReadS16(VA_FLT_BND_B, &bb);
+    TLog("[FLT_PATH] hw3d=%u ([0x0077330C]) drawchar=[0x007C9DB0]=0x%08X lineH=%u fontMode=%u glyphH=%u offX=%u offY=%u pal=%u | sw-fb base=0x%08X pitch=%u height=%u | cursor=%d,%d bnd=%d,%d,%d,%d | path=%s",
+         hw, drawchar, lineH, mode, gh, offx, offy, pal, base, pitch, height, cx, cy, bl, br, bt, bb,
+         (hw == 0) ? "SW-16bpp-framebuffer (Korean blit)" : "HW-3D-text-queue (diagnostic only, English passthrough)");
+}
+
+static int FltPxFromLineH(int lineH) {
+    int px = lineH;
+    if (px < 8) px = 8;
+    if (px > 16) px = 16;
+    return px;
+}
+
+// Software 2D flight text path ([0x77330C]==0): 0x4D2A40 writes 16-bpp RGB565 pixels
+// straight into the flight framebuffer (base [0x6002BC] + y*pitch [0x80DC58] + x*2,
+// height [0x7D4B6C]) using palette table 0x8D9420[idx*2] and the text clip rect.
+// We do exactly the same with the GDI 1-bit Korean mask.  Returns true when the Korean
+// block was drawn (the caller then skips the original English string).
+static bool FltDrawSw(const std::wstring& ko, const char* s, int* pxOut, int* xOut, int* yOut) {
+    uint32_t hw = 1;
+    if (!ReadDword(VA_FLT_HWFLAG, &hw) || hw != 0) return false;
+
+    int cx = 0, cy = 0;
+    if (!FltReadS16(VA_FLT_CURSORX, &cx) || !FltReadS16(VA_FLT_CURSORY, &cy)) return false;
+    uint32_t lineH = 8, glyphH = 8;
+    FltReadU8(VA_FLT_LINEH, &lineH);
+    if (!FltReadU16(VA_FLT_GLYPHH, &glyphH)) glyphH = lineH;
+
+    // colour: emulate 0x434FB0's colour-code scan (0xFE xx, bytes < 0x10)
+    uint32_t pal = 47;
+    FltReadU8(VA_FLT_COLIDX, &pal);
+    for (size_t i = 0; s[i]; ++i) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == 0xFE) { if (s[i + 1]) { ++i; pal = (unsigned char)s[i]; } continue; }
+        if (c < 0x10) { pal = c; continue; }
+    }
+    if (pal >= 0x40) {
+        uint32_t alt = 0;
+        if (FltReadU8(VA_FLT_PAL_ALT, &alt) && pal != alt) {
+            uint32_t mapped = 0;
+            if (FltReadU8(VA_FLT_PAL_MAP + pal, &mapped)) pal = mapped;
+        }
+    }
+    uint32_t color = 0;
+    if (!FltReadU16(VA_FLT_PAL565 + pal * 2, &color) || color == 0) return false;
+
+    uint32_t base = 0, pitch = 0, height = 0;
+    if (!ReadDword(VA_FLT_SW_BASE, &base) || !ReadDword(VA_FLT_SW_PITCH, &pitch) || !ReadDword(VA_FLT_SW_HEIGHT, &height)) return false;
+    if (base < 0x10000u || pitch < 640 || pitch > 8192 || height < 200 || height > 2048) return false;
+    if (!IsRangeWritable((const void*)(uintptr_t)base, (size_t)pitch * (size_t)height)) return false;
+
+    int bndL = 0, bndR = (int)(pitch / 2), bndT = 0, bndB = (int)height;
+    FltReadS16(VA_FLT_BND_L, &bndL);
+    FltReadS16(VA_FLT_BND_R, &bndR);
+    FltReadS16(VA_FLT_BND_T, &bndT);
+    FltReadS16(VA_FLT_BND_B, &bndB);
+    int clipL = bndL < 0 ? 0 : bndL;
+    int clipT = bndT < 0 ? 0 : bndT;
+    int clipR = bndR > (int)(pitch / 2) ? (int)(pitch / 2) : bndR;
+    int clipB = bndB > (int)height ? (int)height : bndB;
+    if (clipR <= clipL || clipB <= clipT) return false;
+    if (cx < clipL || cx >= clipR || cy < clipT || cy >= clipB) return false;
+
+    int px = FltPxFromLineH((int)glyphH);
+    int linePitch = (int)lineH;
+    if (linePitch < 8) linePitch = 8;
+    if (linePitch > 16) linePitch = 16;
+    int availW = clipR - cx - 2;
+    if (availW < 16) return false;
+    int usedPx = px;
+    const KoBlock* b = GetBlockFit(ko, px, availW, false, linePitch, &usedPx);
+    if (!b) return false;
+    if (cy + b->h > clipB) return false;   // would be cut by the text clip: keep English
+
+    for (int by = 0; by < b->h; ++by) {
+        int dy = cy + by;
+        if (dy < clipT || dy >= clipB) continue;
+        uint16_t* row = (uint16_t*)(uintptr_t)(base + (uint32_t)dy * pitch);
+        const uint8_t* mr = &b->mask[(size_t)by * b->w];
+        for (int bx = 0; bx < b->w; ++bx) {
+            if (!mr[bx]) continue;
+            int dx = cx + bx;
+            if (dx < clipL || dx >= clipR) continue;
+            row[dx] = (uint16_t)color;
+        }
+    }
+    // advance the game cursor like the original char routine (only inside the right bound)
+    if (cx + b->textW < bndR) {
+        int16_t nx = (int16_t)(cx + b->textW);
+        *(int16_t*)(uintptr_t)VA_FLT_CURSORX = nx;
+    }
+    *(uint8_t*)(uintptr_t)VA_FLT_COLIDX = (uint8_t)pal;
+    if (pxOut) *pxOut = b->px;
+    if (xOut) *xOut = cx;
+    if (yOut) *yOut = cy;
+    return true;
+}
+
+static void FltLogHitOnce(int mode, const std::string& key, const std::wstring& ko,
+                          int curX, int curY, uint32_t pal, int usedPx) {
+    if (g_fltHitSeen.size() > 800) return;
+    std::string id = std::string(mode ? "D|" : "S|") + key;
+    if (g_fltHitSeen.find(id) != g_fltHitSeen.end()) return;
+    g_fltHitSeen[id] = 1;
+    uint32_t hw = 1, lineH = 0, modeF = 0, offx = 0, offy = 0;
+    ReadDword(VA_FLT_HWFLAG, &hw);
+    FltReadU8(VA_FLT_LINEH, &lineH);
+    FltReadU8(VA_FLT_FONTMODE, &modeF);
+    FltReadU16(VA_FLT_OFFX, &offx);
+    FltReadU16(VA_FLT_OFFY, &offy);
+    int bl = 0, br = 0, bt = 0, bb = 0;
+    FltReadS16(VA_FLT_BND_L, &bl);
+    FltReadS16(VA_FLT_BND_R, &br);
+    FltReadS16(VA_FLT_BND_T, &bt);
+    FltReadS16(VA_FLT_BND_B, &bb);
+    char esc[1400];
+    EscapeForLog(key.c_str(), esc, sizeof(esc));
+    std::string kou8 = WideToUtf8(ko);
+    TLog("[FLT_HIT] mode=%s hw3d=%u x=%d y=%d off=%u,%u col=%u h=%u m=%u px=%d bnd=%d,%d,%d,%d \"%s\" -> \"%s\"",
+         mode ? "HW-DIAG(not drawn)" : "SW(drawn)", hw, curX, curY, offx, offy, pal, lineH, modeF, usedPx, bl, br, bt, bb, esc, kou8.c_str());
+}
+
+static void FltLogMissOnce(const char* s) {
+    if (g_fltMissLogged >= 300) return;
+    std::string ck;
+    CleanKey(s, &ck);
+    if (ck.size() < 2 || ck.size() > 200) return;
+    // skip runtime values: pure numbers / percentages / separators (e.g. "197%", "--------")
+    bool hasAlpha = false, hasDigit = false;
+    for (size_t i = 0; i < ck.size(); ++i) {
+        unsigned char c = (unsigned char)ck[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) hasAlpha = true;
+        if (c >= '0' && c <= '9') hasDigit = true;
+    }
+    if (!hasAlpha || hasDigit) return;
+    if (g_fltMissSeen.size() > 1500) return;
+    if (g_fltMissSeen.find(ck) != g_fltMissSeen.end()) return;
+    g_fltMissSeen[ck] = 1;
+    ++g_fltMissLogged;
+    char esc[512];
+    EscapeForLog(ck.c_str(), esc, sizeof(esc));
+    TLog("[FLT_MISS] \"%s\"", esc);
+}
+
+static void __cdecl Hook_FltDrawString(const char* s) {
+    InterlockedIncrement(&g_fltCalls);
+    if (g_enableFlt != 0 && g_fltDictLoaded && SafeStr(s)) {
+        if (g_logFlt != 0) FltLogPathOnce();
+        std::string key;
+        const std::wstring* ko = LookupFltKo(s, &key);
+        if (ko) {
+            InterlockedIncrement(&g_fltHits);
+            int curX = 0, curY = 0;
+            FltReadS16(VA_FLT_CURSORX, &curX);
+            FltReadS16(VA_FLT_CURSORY, &curY);
+            uint32_t pal = 47;
+            FltReadU8(VA_FLT_COLIDX, &pal);
+            uint32_t hw = 1;
+            if (!ReadDword(VA_FLT_HWFLAG, &hw)) hw = 1;
+            uint32_t lineH = 8;
+            FltReadU8(VA_FLT_LINEH, &lineH);
+            int drawn = 0, usedPx = 0, dx = 0, dy = 0;
+            if (hw == 0) {
+                if (FltDrawSw(*ko, s, &usedPx, &dx, &dy)) {
+                    drawn = 1;
+                    curX = dx; curY = dy;
+                    InterlockedIncrement(&g_fltDrawn);
+                }
+            } else {
+                InterlockedIncrement(&g_fltDiag);
+                usedPx = FltPxFromLineH((int)lineH);
+            }
+            if (g_logFlt != 0) FltLogHitOnce(drawn ? 0 : 1, key, *ko, curX, curY, pal, usedPx);
+            if (drawn) return;   // Korean was written; the English string is not drawn
+        } else {
+            InterlockedIncrement(&g_fltMisses);
+            if (g_logFlt != 0) FltLogMissOnce(s);
+        }
+    }
+    if (g_origFltDrawString) g_origFltDrawString(s);
+}
+
 // ---------------------------------------------------------------- hook installer
 static bool InstallTextHook(uint32_t va, const uint8_t* expect, int expectLen, void* hookFn,
                             uint8_t* tramp, void** origOut, const char* tag) {
@@ -1856,30 +2293,38 @@ static DWORD WINAPI TextHookThread(LPVOID) {
     static const uint8_t kFelExp[10]  = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x30, 0x08, 0x00, 0x00 };
     static const uint8_t kFel6Exp[10] = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x30, 0x08, 0x00, 0x00 };
     static const uint8_t kFepExp[10]  = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x6C, 0x09, 0x00, 0x00 };
+    static const uint8_t kFltExp[9]   = { 0x83, 0xEC, 0x50, 0x53, 0x57, 0x8B, 0x7C, 0x24, 0x5C };
 
     bool ready = false;
     for (int i = 0; i < 900; ++i) {   // up to 90 s for SteamStub .text decryption
-        if (memcmp((const void*)(uintptr_t)VA_FE_DRAWTEXT, kFeExp, 15) == 0) { ready = true; break; }
+        if (memcmp((const void*)(uintptr_t)VA_FE_DRAWTEXT, kFeExp, 15) == 0 &&
+            memcmp((const void*)(uintptr_t)VA_FLT_DRAWSTRING, kFltExp, 9) == 0) { ready = true; break; }
         Sleep(100);
     }
     if (!ready) {
         TLog("[HOOK] timeout waiting for decrypted .text - text hooks NOT installed");
         return 0;
     }
-    TLog("[HOOK] decrypted .text detected; installing FE/FEL/FEL6/FEP Korean hooks");
+    TLog("[HOOK] decrypted .text detected; installing FE/FEL/FEL6/FEP Korean hooks + FLT flight hook");
     InstallTextHook(VA_FE_DRAWTEXT, kFeExp, 15, (void*)Hook_FeDrawText, g_trampFeDrawText, (void**)&g_origFeDrawText, "FE");
     InstallTextHook(VA_FE_UILABEL, kFelExp, 10, (void*)Hook_FeUiLabel, g_trampFeUiLabel, (void**)&g_origFeUiLabel, "FEL");
     InstallTextHook(VA_FE_LABEL6, kFel6Exp, 10, (void*)Hook_FeLabel6, g_trampFeLabel6, (void**)&g_origFeLabel6, "FEL6");
     InstallTextHook(VA_FE_PARAGRAPH, kFepExp, 10, (void*)Hook_FeParagraph, g_trampFeParagraph, (void**)&g_origFeParagraph, "FEP");
+    InstallTextHook(VA_FLT_DRAWSTRING, kFltExp, 9, (void*)Hook_FltDrawString, g_trampFltDrawString, (void**)&g_origFltDrawString, "FLT");
     g_textReady = 1;
-    TLog("[HOOK] text hook install finished (dict=%d)", g_dictCount);
+    TLog("[HOOK] text hook install finished (dict=%d fltdict=%d)", g_dictCount, g_fltDictCount);
     return 0;
 }
 
 static DWORD WINAPI TextSummaryThread(LPVOID) {
+    int tick = 0;
     for (;;) {
-        Sleep(5000);
-        TextSummary();
+        Sleep(1000);
+        CheckKrIniReload();          // v7: xwa_kr.ini is re-checked every second -> ~1 s rollback
+        if (++tick >= 5) {
+            tick = 0;
+            TextSummary();
+        }
     }
     return 0;
 }
@@ -1930,7 +2375,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         GetModuleFileNameA(NULL, g_exePath, MAX_PATH);
 
         SYSTEMTIME st; GetLocalTime(&st);
-        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v6 front-end Korean text hooks ===", LOG_VER);
+        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v7 front-end and FLT flight Korean text hooks ===", LOG_VER);
         Log("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         Log("# The game's WinMM joystick calls are ANSWERED BY THIS BRIDGE (v3 was diagnostic only):");
         Log("#   joyGetNumDevs()      -> 16        (only id 0 succeeds, so XWA accepts just the virtual stick)");
@@ -1946,13 +2391,15 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LoadSystemDSound();
         InstallIatHooks();
 
-        // ---- v6: front-end Korean text (separate log xwa_text_log.txt) ----
+        // ---- v7: front-end + flight Korean text (separate log xwa_text_log.txt) ----
         InitializeCriticalSection(&g_tcs);
         g_tcsInit = true;
         fopen_s(&g_tlog, TEXTLOG_FN, "w");
-        TLog("=== XWA Korean patch v6 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP Korean) ===");
+        TLog("=== XWA Korean patch v7 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP front-end + FLT flight Korean) ===");
         TLog("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         LoadDictionary();
+        LoadFltDictionary();
+        LoadKrIni(true);
         CreateThread(NULL, 0, TextHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, TextSummaryThread, NULL, 0, NULL);
 
