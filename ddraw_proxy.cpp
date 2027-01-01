@@ -1,16 +1,27 @@
 // ============================================================================
-// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v5
+// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v6
 // dsound.dll proxy (x86)
 //
-// v5 = v4 FF2 joystick bridge (100% unchanged: joyGetNumDevs / joyGetDevCapsA /
-//      joyGetPosEx virtual id 0 "SideWinder FF2 (Bridge)", DirectInput8 reader,
-//      DirectInputCreateA passthrough for force feedback, xwa_joy_log.txt)
-//      + FRONT-END KOREAN TEXT OUTPUT:
-//        FE 0x557310, FEL 0x5575A0, FEL6 0x557910, FEP 0x557B10 hooks
-//        dictionary xwa_korean_dict.tsv (external, UTF-8 EN<TAB>KO)
-//        GDI 1-bit Korean glyph mask -> 16-bpp RGB565 surface [0x9F60D4]
-//        log: xwa_text_log.txt ([HIT_FE]/[HIT_FEL]/[HIT_FEL6]/[HIT_FEP], [MISS_*], [TSUM])
-//      Any miss / abnormal surface falls through to the original English text.
+// v6 = v5 (v4 FF2 joystick bridge 100% unchanged + FRONT-END KOREAN TEXT OUTPUT:
+//      FE 0x557310, FEL 0x5575A0, FEL6 0x557910, FEP 0x557B10 hooks; dictionary
+//      xwa_korean_dict.tsv; GDI 1-bit Korean glyph mask -> 16-bpp RGB565 surface
+//      [0x9F60D4]; log xwa_text_log.txt) + three v6 fixes:
+//      1. Vertical fit for the big Malgun Gothic path (px>16, f=20 h=24): the
+//         TIMESnn.ABP cell is h rows with its baseline at 0.75*h (underline at
+//         row 21 of 24).  v5 drew GDI text at the cell top and copied only h
+//         rows, which cut the final consonants (bottom strokes) and let the
+//         menu-title underline cross the glyphs.  v6 measures the real ink rows
+//         in a padded scratch DIB and places the lowest ink row at linePitch-4
+//         (row 20 for h=24, above the underline), shrinking px if still too tall.
+//         px<=16 (Gulim: f=10/f=12/f=15) keeps the v5 layout unless clipped.
+//      2. Centre correction for FE calls whose caller centred by the ENGLISH
+//         width: x == [0xB0C784] - (FontGetStringWidth(s,font) >> 1) -> the
+//         Korean block is centred again by its own pixel width.  Column/table
+//         text (From/Subject, value columns) never matches and is untouched.
+//      3. Dictionary loader: a line starting with '#' is a comment only when it
+//         has no TAB, so real entries like "# of Teams:\t..." load (# keys
+//         4 added: 4016 -> 4020 entries).
+//      Any miss / abnormal surface still falls through to the original English.
 // ============================================================================
 
 // ============================================================================
@@ -103,7 +114,7 @@
 #define VA_JOY_NUMBUTTONS     0x009F689Au   // byte[2]   slot number of buttons
 #define VA_JOY_MAIN_INDEX     0x009F691Eu   // byte      main controller index
 
-#define LOG_VER               "v5"
+#define LOG_VER               "v6"
 #define DETAIL_LIMIT          48            // detailed [GAME] lines per API
 
 // ---- virtual joystick identity (id 0) -------------------------------------
@@ -1050,6 +1061,14 @@ static DWORD WINAPI SummaryThread(LPVOID) {
 //   * control bytes: 0x01 = argument color, 0x02..0x07 = color table 0x9F7EF3,
 //     0x0A / '$' = line break (FEP wraps words inside its RECT)
 //
+// v6 behaviour (added to v5):
+//   * vertical fit measured from the rendered ink for px>16 (Malgun): the lowest
+//     ink row sits at linePitch-4 so final consonants are not clipped and the FEL
+//     underline stays below the text; px<=16 keeps the v5 layout unless clipped.
+//   * FE calls centred by the English width (x == [0xB0C784] - (wEn>>1)) are
+//     re-centred by the Korean pixel width; tables/value columns are untouched.
+//   * dictionary lines starting with '#' load when they contain a TAB.
+//
 // v5 behaviour:
 //   * dictionary xwa_korean_dict.tsv (UTF-8, EN<TAB>KO) loaded from the game
 //     folder; the string is looked up raw first, then on a clean key (control
@@ -1217,8 +1236,12 @@ static void LoadDictionary() {
             s = s.substr(3);
         first = false;
         while (!s.empty() && (s.back() == '\r' || s.back() == '\n')) s.pop_back();
-        if (s.empty() || s[0] == '#') continue;
+        if (s.empty()) continue;
         size_t tab = s.find('\t');
+        // v6: '#' starts a comment only when the line carries no TAB, so real
+        // dictionary entries whose English key begins with '#' ("# of Teams:",
+        // "# Times Flown", ...) are loaded instead of being skipped.
+        if (s[0] == '#' && tab == std::string::npos) continue;
         if (tab == std::string::npos) continue;
         std::string en = s.substr(0, tab);
         std::string ko = s.substr(tab + 1);
@@ -1385,11 +1408,18 @@ static const KoBlock* GetBlock(const std::wstring& ko, int px, int bold, int wra
     if (blockW < 4) blockW = 4;
     if (blockW > 2048 || blockH > 1200) { SelectObject(g_kodc, oldF); return NULL; }
 
+    // ---- v6: padded scratch render + measured vertical fit ------------------
+    // px > 16 (Malgun Gothic, f=20 h=24) is always fitted: the lowest ink row is
+    // placed at 'targetBot' = linePitch - 4 (h=24 -> row 20, above the row-21
+    // FEL underline) so nothing is cut at the block bottom.  px <= 16 (Gulim)
+    // keeps the exact v5 top-aligned layout unless its ink is actually clipped.
+    const int pad = 16;
+    const int scratchH = blockH + pad * 2;
     BITMAPINFO bmi;
     ZeroMemory(&bmi, sizeof(bmi));
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = blockW;
-    bmi.bmiHeader.biHeight = -blockH;
+    bmi.bmiHeader.biHeight = -scratchH;
     bmi.bmiHeader.biPlanes = 1;
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
@@ -1401,23 +1431,76 @@ static const KoBlock* GetBlock(const std::wstring& ko, int px, int bold, int wra
         return NULL;
     }
     HGDIOBJ oldB = SelectObject(g_kodc, hbm);
-    memset(pixels, 0, (size_t)blockW * (size_t)blockH * 4);
     SetBkMode(g_kodc, TRANSPARENT);
     SetTextColor(g_kodc, RGB(255, 255, 255));
-    for (size_t l = 0; l < lines.size(); ++l) {
-        if (lines[l].empty()) continue;
-        int lw = MeasureStr(g_kodc, lines[l]);
-        int xoff = centerLines ? ((blockW - lw) / 2) : 0;
-        if (xoff < 0) xoff = 0;
-        TextOutW(g_kodc, xoff, (int)l * linePitch, lines[l].c_str(), (int)lines[l].size());
+
+    int targetBot = linePitch - 4;
+    if (targetBot > blockH - 1) targetBot = blockH - 1;
+    if (targetBot < 1) targetBot = 1;
+    const bool bigFont = (px > 16);
+    int usedPx = px;
+    int usedMaxW = maxW;
+    int adj = 0;
+    int inkTopB = 0, inkBotB = 0, inkH = 0;
+    for (;;) {
+        HFONT hf2 = GetKoFont(usedPx, (usedPx > 16) ? 1 : 0);
+        if (!hf2) break;
+        SelectObject(g_kodc, hf2);
+        memset(pixels, 0, (size_t)blockW * (size_t)scratchH * 4);
+        usedMaxW = 0;
+        for (size_t l = 0; l < lines.size(); ++l) {
+            if (lines[l].empty()) continue;
+            int lw = MeasureStr(g_kodc, lines[l]);
+            if (lw > usedMaxW) usedMaxW = lw;
+            int xoff = centerLines ? ((blockW - lw) / 2) : 0;
+            if (xoff < 0) xoff = 0;
+            TextOutW(g_kodc, xoff, pad + (int)l * linePitch, lines[l].c_str(), (int)lines[l].size());
+        }
+        GdiFlush();
+        int inkMin = -1, inkMax = -1;
+        for (int y = 0; y < scratchH; ++y) {
+            const uint32_t* row = pixels + (size_t)y * blockW;
+            bool any = false;
+            for (int x = 0; x < blockW; ++x) {
+                if ((uint8_t)(row[x] & 0xFF) >= 0x66) { any = true; break; }
+            }
+            if (any) { if (inkMin < 0) inkMin = y; inkMax = y; }
+        }
+        if (inkMin < 0) { adj = 0; inkTopB = inkBotB = inkH = 0; break; }
+        inkTopB = inkMin - pad;
+        inkBotB = inkMax - pad;
+        inkH = inkBotB - inkTopB + 1;
+        if (bigFont) {
+            // place the lowest ink row at targetBot; shrink px if the glyph would
+            // still be cut at the top of the cell
+            adj = targetBot - inkBotB;
+            if (inkTopB + adj < 0) {
+                if (usedPx > 8) { --usedPx; continue; }
+                adj = -inkTopB;
+            }
+            break;
+        }
+        // px <= 16: v5 layout unless the natural ink is cut at the block bottom
+        if (inkTopB >= 0 && inkBotB <= blockH - 1) { adj = 0; break; }
+        adj = (blockH - 1) - inkBotB;
+        if (inkTopB + adj < 0) adj = -inkTopB;
+        break;
     }
-    GdiFlush();
+    if (bigFont || usedPx != px) {
+        TLog("[VMET] f_px=%d used_px=%d bold=%d pitch=%d lines=%d inkRows=%d..%d h=%d adj=%d targetBot=%d blockH=%d",
+             px, usedPx, (usedPx > 16) ? 1 : 0, linePitch, (int)lines.size(), inkTopB, inkBotB, inkH, adj, targetBot, blockH);
+    }
 
     KoBlock b;
-    b.w = blockW; b.h = blockH; b.textW = maxW; b.px = px; b.bold = bold;
+    b.w = blockW; b.h = blockH; b.textW = usedMaxW; b.px = usedPx; b.bold = (usedPx > 16) ? 1 : 0;
     b.mask.resize((size_t)blockW * (size_t)blockH);
     for (int y = 0; y < blockH; ++y) {
-        const uint32_t* row = pixels + (size_t)y * blockW;
+        int sy = y + pad - adj;
+        if (sy < 0 || sy >= scratchH) {
+            memset(&b.mask[(size_t)y * blockW], 0, (size_t)blockW);
+            continue;
+        }
+        const uint32_t* row = pixels + (size_t)sy * blockW;
         for (int x = 0; x < blockW; ++x) {
             uint8_t v = (uint8_t)(row[x] & 0xFF);
             b.mask[(size_t)y * blockW + x] = (v >= 0x66) ? 255 : 0;
@@ -1440,11 +1523,32 @@ static const KoBlock* GetBlockFit(const std::wstring& ko, int px0, int maxW, boo
         const KoBlock* b = GetBlock(ko, px, bold, 0, centerLines, linePitch);
         if (!b) return NULL;
         if (maxW <= 0 || b->textW <= maxW || px <= 8) {
-            if (pxOut) *pxOut = px;
+            if (pxOut) *pxOut = b->px;
             return b;
         }
         --px;
     }
+}
+
+// English pixel width of a raw game string, exactly like FontGetStringWidth
+// (0x557F10): per byte > 6 add advance(+0x504) + spacing(+0x609), then subtract
+// one spacing.  Used to recognise FE calls that the caller centred on screen
+// (x == [0xB0C784] - (width >> 1)).
+static int FeFontWidth(int font, const char* s) {
+    if (!s || font < 0 || font > 255) return 0;
+    uint32_t fs = *(const uint32_t*)(uintptr_t)(VA_FE_FONTTABLE + (uint32_t)font * 4u);
+    if (fs < 0x10000u) return 0;
+    if (IsBadReadPtr((const void*)(uintptr_t)fs, 0x60C)) return 0;
+    const uint8_t* adv = (const uint8_t*)(uintptr_t)(fs + 0x504u);
+    int sp = (int)*(const uint8_t*)(uintptr_t)(fs + 0x609u);
+    int total = 0;
+    for (const unsigned char* p = (const unsigned char*)s; *p; ++p) {
+        if (*p <= 6) continue;
+        total += (int)adv[*p] + sp;
+    }
+    total -= sp;
+    if (total < 0) total = 0;
+    return total;
 }
 
 static int FeFontHeight(int font) {
@@ -1573,10 +1677,27 @@ static int __cdecl Hook_FeDrawText(int font, const char* s, int x, int y, unsign
             int px = PxFromH(h);
             int bold = (px > 16) ? 1 : 0;
             const KoBlock* b = GetBlock(*ko, px, bold, 0, false, h);
-            if (b && DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
-                InterlockedIncrement(&g_thits[0]);
-                LogHitOnce(0, key, *ko, x, y, font, color, h, px);
-                return 0;
+            if (b) {
+                // v6: FE callers that centred the ENGLISH string on screen
+                // (x == centre - (FontGetStringWidth >> 1), e.g. the main menu
+                // items) get the Korean block centred by its own pixel width.
+                int dx = x;
+                int wEn = FeFontWidth(font, s);
+                if (wEn > 0 && b->textW > 0) {
+                    int cw = *(const int*)(uintptr_t)0x00B0C784u;   // screen half width (320)
+                    if (cw < 160 || cw > 480) cw = 320;
+                    int cx = cw - (wEn >> 1);
+                    int diff = dx - cx;
+                    if (diff >= -1 && diff <= 1) {
+                        dx = cw - (b->textW >> 1);
+                        if (dx < 0) dx = 0;
+                    }
+                }
+                if (DrawBlockAt(b, dx, y, color, 0, 0, TSCR_W, TSCR_H)) {
+                    InterlockedIncrement(&g_thits[0]);
+                    LogHitOnce(0, key, *ko, dx, y, font, color, h, b->px);
+                    return 0;
+                }
             }
         } else {
             InterlockedIncrement(&g_tmisses[0]);
@@ -1599,8 +1720,16 @@ static int __cdecl Hook_FeUiLabel(int font, const char* s, const RECT* rc, unsig
             int usedPx = px;
             const KoBlock* b = GetBlockFit(*ko, px, rw > 0 ? rw : 0, true, h, &usedPx);
             if (b) {
-                int x = rc->left + ((rw - b->textW) / 2);
-                int y = rc->top + ((rh - b->h) / 2);
+                int x, y;
+                if (usedPx > 16) {
+                    // same integer arithmetic as the original FEL: left + (rw>>1) - (w>>1),
+                    // top + ((rh - charH) >> 1) (arithmetic shift = floor, like its `sar`)
+                    x = rc->left + (rw >> 1) - (b->textW >> 1);
+                    y = rc->top + ((rh - b->h) >> 1);
+                } else {
+                    x = rc->left + ((rw - b->textW) / 2);
+                    y = rc->top + ((rh - b->h) / 2);
+                }
                 if (DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
                     InterlockedIncrement(&g_thits[1]);
                     LogHitOnce(1, key, *ko, x, y, font, color, h, usedPx);
@@ -1629,9 +1758,13 @@ static int __cdecl Hook_FeLabel6(int font, const char* s, const RECT* rc, int a4
             const KoBlock* b = GetBlockFit(*ko, px, (rw > 0) ? rw : 0, a4 ? true : false, h, &usedPx);
             if (b) {
                 int x = rc->left;
-                if (a4 && rw > 0) x = rc->left + ((rw - b->textW) / 2);
+                if (usedPx > 16) {
+                    if (a4 && rw > 0) x = rc->left + (rw >> 1) - (b->textW >> 1);
+                } else if (a4 && rw > 0) x = rc->left + ((rw - b->textW) / 2);
                 int y = rc->top;
-                if (a5 && rh > 0) y = rc->top + ((rh - b->h) / 2);
+                if (usedPx > 16) {
+                    if (a5) y = rc->top + (rh >> 1) - (b->h >> 1);
+                } else if (a5 && rh > 0) y = rc->top + ((rh - b->h) / 2);
                 if (DrawBlockAt(b, x, y, color, 0, 0, TSCR_W, TSCR_H)) {
                     InterlockedIncrement(&g_thits[2]);
                     LogHitOnce(2, key, *ko, x, y, font, color, h, usedPx);
@@ -1795,7 +1928,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         GetModuleFileNameA(NULL, g_exePath, MAX_PATH);
 
         SYSTEMTIME st; GetLocalTime(&st);
-        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v5 front-end Korean text hooks ===", LOG_VER);
+        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v6 front-end Korean text hooks ===", LOG_VER);
         Log("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         Log("# The game's WinMM joystick calls are ANSWERED BY THIS BRIDGE (v3 was diagnostic only):");
         Log("#   joyGetNumDevs()      -> 16        (only id 0 succeeds, so XWA accepts just the virtual stick)");
@@ -1811,11 +1944,11 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         LoadSystemDSound();
         InstallIatHooks();
 
-        // ---- v5: front-end Korean text (separate log xwa_text_log.txt) ----
+        // ---- v6: front-end Korean text (separate log xwa_text_log.txt) ----
         InitializeCriticalSection(&g_tcs);
         g_tcsInit = true;
         fopen_s(&g_tlog, TEXTLOG_FN, "w");
-        TLog("=== XWA Korean patch v5 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP Korean) ===");
+        TLog("=== XWA Korean patch v6 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP Korean) ===");
         TLog("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         LoadDictionary();
         CreateThread(NULL, 0, TextHookThread, NULL, 0, NULL);
