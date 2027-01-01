@@ -1434,9 +1434,11 @@ static const KoBlock* GetBlock(const std::wstring& ko, int px, int bold, int wra
     SetBkMode(g_kodc, TRANSPARENT);
     SetTextColor(g_kodc, RGB(255, 255, 255));
 
-    int targetBot = linePitch - 4;
-    if (targetBot > blockH - 1) targetBot = blockH - 1;
+    // lowest ink row of the LAST line goes to blockH-4 (single line h=24 -> row 20,
+    // above the FEL underline at row 21; multi-line keeps the same offset per line)
+    int targetBot = blockH - 4;
     if (targetBot < 1) targetBot = 1;
+    if (targetBot > blockH - 1) targetBot = blockH - 1;
     const bool bigFont = (px > 16);
     int usedPx = px;
     int usedMaxW = maxW;
