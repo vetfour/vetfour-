@@ -1,6 +1,23 @@
 // ============================================================================
-// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v7
+// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v8
 // dsound.dll proxy (x86)
+//
+// v8 = v7 (everything below preserved) + 1. dictionaries (data only):
+//        FE xwa_korean_dict.tsv 4,047 -> 4,055 entries ("Result: Failed mission." +
+//        "Emon's Lesson: Weapons" title, 7 briefing lines, debriefing paragraph),
+//        FLT xwa_korean_flt_dict.tsv 34 -> 38 entries (Return Home Safely, No Cargo,
+//        Hull, Unknown).
+//      2. HW-3D DIAGNOSTICS ONLY - no new drawing, no behaviour change:
+//        xwa_ddraw_d3d11 (the game folder's ddraw.dll) patches the game's per-glyph 3D
+//        text call at 0x00450A47 (call 0x452440) to its own Direct2D RenderCharHook and
+//        the glyph width builder 0x00451740 to DirectWrite (0x00510385), so the game's
+//        3D glyph-quad renderer may never run on this PC.  v8 records the facts needed
+//        for a real HW-3D Korean renderer in one-shot [FLT3D] log lines (read-only):
+//        the call site target / owner module, the 10-px glyph map page layout, the
+//        8 XwaSpeciesTMInfo glyph-page descriptors at [0x5FD97C] (pData ->
+//        XwaTextureSurface, +0x84 handle, +0x88 IsCached, DDSURFACEDESC, surface vtable
+//        module), and a flush counter hook on 0x00450940 (steals 5 bytes, calls nothing,
+//        adds "flushes=" to [TSUM]).  HW-3D flight text still passes through in English.
 //
 // v7 = v6 (everything below preserved) + two additions:
 //      1. xwa_korean_dict.tsv v7 (data only, loader unchanged): the two overlaps seen
@@ -132,7 +149,7 @@
 #define VA_JOY_NUMBUTTONS     0x009F689Au   // byte[2]   slot number of buttons
 #define VA_JOY_MAIN_INDEX     0x009F691Eu   // byte      main controller index
 
-#define LOG_VER               "v7"
+#define LOG_VER               "v8"
 #define DETAIL_LIMIT          48            // detailed [GAME] lines per API
 
 // ---- virtual joystick identity (id 0) -------------------------------------
@@ -1819,12 +1836,12 @@ static void LogMissOnce(int tag, const char* s) {
 }
 
 static void TextSummary() {
-    TLog("[TSUM] ready=%d dict=%d blocks=%d | calls FE=%ld FEL=%ld FEL6=%ld FEP=%ld | hits FE=%ld FEL=%ld FEL6=%ld FEP=%ld | misses FE=%ld FEL=%ld FEL6=%ld FEP=%ld | FLT fltdict=%d enable_flt=%ld log_flt=%ld calls=%ld hits=%ld drawn=%ld diag=%ld misses=%ld",
+    TLog("[TSUM] ready=%d dict=%d blocks=%d | calls FE=%ld FEL=%ld FEL6=%ld FEP=%ld | hits FE=%ld FEL=%ld FEL6=%ld FEP=%ld | misses FE=%ld FEL=%ld FEL6=%ld FEP=%ld | FLT fltdict=%d enable_flt=%ld log_flt=%ld calls=%ld hits=%ld drawn=%ld diag=%ld misses=%ld | flushes=%ld",
          (int)g_textReady, g_dictCount, (int)g_blocks.size(),
          g_tcalls[0], g_tcalls[1], g_tcalls[2], g_tcalls[3],
          g_thits[0], g_thits[1], g_thits[2], g_thits[3],
          g_tmisses[0], g_tmisses[1], g_tmisses[2], g_tmisses[3],
-         g_fltDictCount, g_enableFlt, g_logFlt, g_fltCalls, g_fltHits, g_fltDrawn, g_fltDiag, g_fltMisses);
+         g_fltDictCount, g_enableFlt, g_logFlt, g_fltCalls, g_fltHits, g_fltDrawn, g_fltDiag, g_fltMisses, g_flushCalls);
 }
 
 // ---------------------------------------------------------------- hooks (FE/FEL/FEL6/FEP)
@@ -2014,6 +2031,17 @@ static int __cdecl Hook_FeParagraph(int font, const char* s, const RECT* rc, uns
 #define VA_FLT_SW_BASE     0x006002BCu   // dword: software flight framebuffer base (16 bpp)
 #define VA_FLT_SW_PITCH    0x0080DC58u   // dword: bytes per row of that framebuffer
 #define VA_FLT_SW_HEIGHT   0x007D4B6Cu   // dword: rows of that framebuffer
+// v8: diagnostic-only addresses for the 3D hardware text path (read-only)
+#define VA_FLT_FLUSHFN     0x00450940u   // text queue flush function (called from 6 render sites)
+#define VA_FLT_CALLSITE    0x00450A47u   // call 0x452440 inside the flush (ddraw may patch it)
+#define VA_FLT_GLYPHQUAD   0x00452440u   // game 3D glyph quad routine (x,y,fw,fh,char,color)
+#define VA_FLT_CURMAP      0x007B4BF0u   // dword: current glyph map pointer
+#define VA_FLT_MAP_MODE2   0x008D5960u   // 10-px glyph map (256 x 6 bytes: page, x, y, class)
+#define VA_FLT_WMAX        0x007B33D0u   // byte: max char width, copied into every queue entry
+#define VA_FLT_WIDTHTBL    0x00782814u   // dword: current per-char width table pointer
+#define VA_FLT_DESCTABLE   0x005FD97Cu   // dword: XwaSpeciesTMInfo* [8] glyph page descriptors (13 B each)
+#define VA_FLT_QWRITE      0x00782818u   // dword: text queue write index (0x1000 entries of 10 B)
+#define VA_FLT_QREAD       0x0078281Cu   // dword: text queue read index
 
 typedef void (__cdecl *FltDrawStringFn)(const char* s);
 static FltDrawStringFn g_origFltDrawString = NULL;
@@ -2043,6 +2071,180 @@ static bool FltReadS16(uint32_t va, int* out) {
     return true;
 }
 
+// ===========================================================================
+// v8: [FLT3D] one-shot diagnostics for the 3D hardware flight text path.
+// Everything here only READS game/wrapper memory, with range checks, and logs
+// one-shot [FLT3D] lines.  Nothing is drawn, no game function is called.
+// ===========================================================================
+static bool g_flt3dDiagDone = false;
+static volatile LONG g_flushCalls = 0;
+typedef void (__cdecl *FlushTrampFn)(void);
+static FlushTrampFn g_origFlush = NULL;
+static uint8_t g_trampFlush[32];
+
+static void AprModRange(const char* modName, uint32_t* lo, uint32_t* hi) {
+    *lo = 0; *hi = 0;
+    HMODULE h = GetModuleHandleA(modName);
+    if (!h) return;
+    const uint8_t* b = (const uint8_t*)h;
+    if (IsBadReadPtr(b, 0x40)) return;
+    uint32_t lfanew = *(const uint32_t*)(b + 0x3C);
+    if (lfanew < 0x40 || lfanew > 0x1000) return;
+    if (IsBadReadPtr(b + lfanew, 0x60)) return;
+    uint32_t size = *(const uint32_t*)(b + lfanew + 0x50);
+    if (size < 0x1000 || size > 0x2000000u) return;
+    *lo = (uint32_t)(uintptr_t)b;
+    *hi = *lo + size;
+}
+
+static void HexBytes(const uint8_t* p, int n, char* out) {
+    static const char* hx = "0123456789ABCDEF";
+    for (int i = 0; i < n; ++i) {
+        out[i * 2] = hx[(p[i] >> 4) & 0xF];
+        out[i * 2 + 1] = hx[p[i] & 0xF];
+    }
+    out[n * 2] = 0;
+}
+
+static void Flt3dDiagnoseOnce() {
+    if (g_flt3dDiagDone) return;
+    g_flt3dDiagDone = true;
+
+    uint32_t ddLo = 0, ddHi = 0;
+    AprModRange("ddraw.dll", &ddLo, &ddHi);
+    TLog("[FLT3D] ddraw.dll module=0x%08X..0x%08X size=0x%X", ddLo, ddHi, ddHi - ddLo);
+
+    // 1) the per-glyph call inside the queue flush (0x450A47): original call 0x452440,
+    //    or the xwa_ddraw_d3d11 RenderCharHook patch.
+    const uint8_t* site = (const uint8_t*)(uintptr_t)VA_FLT_CALLSITE;
+    if (IsBadReadPtr(site, 16)) {
+        TLog("[FLT3D] site 0x00450A47 unreadable");
+    } else {
+        char hx[40];
+        HexBytes(site, 16, hx);
+        uint8_t op = site[0];
+        if (op == 0xE8 || op == 0xE9) {
+            int32_t rel = *(const int32_t*)(site + 1);
+            uint32_t tgt = (uint32_t)(uintptr_t)(site + 5) + (uint32_t)rel;
+            int inDd = (ddLo != 0 && tgt >= ddLo && tgt < ddHi) ? 1 : 0;
+            TLog("[FLT3D] site 0x00450A47: %s -> 0x%08X (orig glyph quad 0x%08X patched=%d in_ddraw=%d ddraw_off=0x%X) bytes=%s",
+                 op == 0xE8 ? "call" : "jmp", tgt, VA_FLT_GLYPHQUAD, (tgt != VA_FLT_GLYPHQUAD) ? 1 : 0,
+                 inDd, inDd ? (tgt - ddLo) : 0u, hx);
+        } else {
+            TLog("[FLT3D] site 0x00450A47: opcode 0x%02X (not a call/jmp) bytes=%s", (unsigned)op, hx);
+        }
+    }
+
+    // 2) flight text globals as they are on the first FLT call
+    uint32_t wmax = 0, curmap = 0, wtbl = 0, qw = 0, qr = 0, gh = 0, lh = 0, fm = 0;
+    FltReadU8(VA_FLT_WMAX, &wmax);
+    FltReadU8(VA_FLT_LINEH, &lh);
+    FltReadU8(VA_FLT_FONTMODE, &fm);
+    FltReadU16(VA_FLT_GLYPHH, &gh);
+    ReadDword(VA_FLT_CURMAP, &curmap);
+    ReadDword(VA_FLT_WIDTHTBL, &wtbl);
+    ReadDword(VA_FLT_QWRITE, &qw);
+    ReadDword(VA_FLT_QREAD, &qr);
+    TLog("[FLT3D] globals: entryWidth[0x7B33D0]=%u curMap[0x7B4BF0]=0x%08X widthTbl[0x782814]=0x%08X glyphH=%u lineH=%u fontMode=%u qWrite=%u qRead=%u",
+         wmax, curmap, wtbl, gh, lh, fm, qw, qr);
+
+    // 3) the 10-px glyph map 0x8D5960 layout: pages used, x/y extents, class histogram
+    {
+        int pc[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+        int cc[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+        int minX = 9999, maxX = -1, minY = 9999, maxY = -1, empty = 0;
+        const uint8_t* m = (const uint8_t*)(uintptr_t)VA_FLT_MAP_MODE2;
+        if (IsBadReadPtr(m, 256 * 6)) {
+            TLog("[FLT3D] map 0x8D5960 unreadable");
+        } else {
+            for (int c = 0; c < 256; ++c) {
+                const uint8_t* e = m + c * 6;
+                uint16_t x = *(const uint16_t*)(e + 1), y = *(const uint16_t*)(e + 3);
+                pc[e[0] & 7]++;
+                cc[e[5] & 7]++;
+                if (e[0] == 0 && x == 0 && y == 0) { ++empty; continue; }
+                if ((int)x < minX) minX = x;
+                if ((int)x > maxX) maxX = x;
+                if ((int)y < minY) minY = y;
+                if ((int)y > maxY) maxY = y;
+            }
+            TLog("[FLT3D] map 0x8D5960: pages p0=%d p1=%d p2=%d p3=%d p4=%d p5=%d p6=%d p7=%d | class c0=%d c1=%d c2=%d c3=%d | x=%d..%d y=%d..%d | blank=%d",
+                 pc[0], pc[1], pc[2], pc[3], pc[4], pc[5], pc[6], pc[7],
+                 cc[0], cc[1], cc[2], cc[3], minX, maxX, minY, maxY, empty);
+        }
+    }
+
+    // 4) the 8 glyph page descriptors (XwaSpeciesTMInfo, 13 bytes: pData,w,h,color,mip)
+    uint32_t tbl = 0;
+    if (!ReadDword(VA_FLT_DESCTABLE, &tbl) || tbl < 0x10000u || IsBadReadPtr((const void*)(uintptr_t)tbl, 8 * 13)) {
+        TLog("[FLT3D] descriptor table [0x5FD97C]=0x%08X unreadable", tbl);
+        return;
+    }
+    TLog("[FLT3D] descriptor table [0x5FD97C]=0x%08X (8 x 13 bytes)", tbl);
+    for (int i = 0; i < 8; ++i) {
+        const uint8_t* info = (const uint8_t*)(uintptr_t)tbl + i * 13;
+        uint32_t pData = *(const uint32_t*)info;
+        uint32_t w = *(const uint16_t*)(info + 4), h = *(const uint16_t*)(info + 6);
+        if (pData < 0x10000u || IsBadReadPtr((const void*)(uintptr_t)pData, 0xB0)) {
+            TLog("[FLT3D] page%d info=0x%08X w=%u h=%u pData=0x%08X unreadable", i, (uint32_t)(uintptr_t)info, w, h, pData);
+            continue;
+        }
+        const uint8_t* p = (const uint8_t*)(uintptr_t)pData;
+        uint32_t surf    = *(const uint32_t*)(p + 0x04);   // lpDDSurface (source)
+        uint32_t srcD3D  = *(const uint32_t*)(p + 0x08);   // lpD3DTexture (source)
+        uint32_t d3d     = *(const uint32_t*)(p + 0x10);   // D3dTexture.lpD3DTexture (cached copy)
+        uint32_t dsurf   = *(const uint32_t*)(p + 0x14);   // D3dTexture.lpDDSurface
+        uint32_t handle  = *(const uint32_t*)(p + 0x84);   // D3dTexture.D3DTextureHandle
+        uint32_t isc     = *(const uint8_t*)(p + 0x88);    // D3dTexture.IsCached
+        uint32_t dsize   = *(const uint32_t*)(p + 0x94);   // D3dTexture.DataSize
+        uint32_t stamp   = *(const uint32_t*)(p + 0x98);   // D3dTexture cache stamp
+        uint32_t mA4     = *(const uint8_t*)(p + 0xA4);
+        uint32_t mipLvl  = *(const uint32_t*)(p + 0xA8);
+        uint32_t vt = 0; int vtInDd = -1;
+        if (surf >= 0x10000u && !IsBadReadPtr((const void*)(uintptr_t)surf, 4)) {
+            vt = *(const uint32_t*)(uintptr_t)surf;
+            vtInDd = (ddLo != 0 && vt >= ddLo && vt < ddHi) ? 1 : 0;
+        }
+        TLog("[FLT3D] page%d info=0x%08X w=%u h=%u pData=0x%08X surf=0x%08X vtbl=0x%08X(in_ddraw=%d) srcD3D=0x%08X d3d=0x%08X dsurf=0x%08X handle=0x%08X isCached=%u size=0x%X stamp=%u mA4=%u mip=%u",
+             i, (uint32_t)(uintptr_t)info, w, h, pData, surf, vt, vtInDd, srcD3D, d3d, dsurf, handle, isc, dsize, stamp, mA4, mipLvl);
+        const uint8_t* dd = p + 0x18;   // DDSURFACEDESC (108 bytes)
+        uint32_t ddsSize  = *(const uint32_t*)(dd + 0x00);
+        uint32_t ddsFlags = *(const uint32_t*)(dd + 0x04);
+        uint32_t ddsH     = *(const uint32_t*)(dd + 0x08);
+        uint32_t ddsW     = *(const uint32_t*)(dd + 0x0C);
+        uint32_t ddsPitch = *(const uint32_t*)(dd + 0x10);
+        uint32_t bpp      = *(const uint32_t*)(dd + 0x54);
+        uint32_t mR       = *(const uint32_t*)(dd + 0x58);
+        uint32_t mG       = *(const uint32_t*)(dd + 0x5C);
+        uint32_t mB       = *(const uint32_t*)(dd + 0x60);
+        uint32_t mA       = *(const uint32_t*)(dd + 0x64);
+        TLog("[FLT3D] page%d desc: dwSize=%u flags=0x%X %ux%u pitch=%u bpp=%u masks R=%08X G=%08X B=%08X A=%08X",
+             i, ddsSize, ddsFlags, ddsW, ddsH, ddsPitch, bpp, mR, mG, mB, mA);
+    }
+}
+
+// v8: counter-only hook on the text queue flush 0x00450940 (steals 5 bytes: mov eax,[0x77330c]).
+// The naked hook saves all registers, calls a plain cdecl helper, restores and jumps into the
+// trampoline (stolen instruction + jmp 0x00450945).  The flush itself is unchanged.
+static void __cdecl FlushTick(void) {
+    LONG n = InterlockedIncrement(&g_flushCalls);
+    if (n == 1) {
+        uint32_t qw = 0, qr = 0, lh = 0, md = 0;
+        ReadDword(VA_FLT_QWRITE, &qw);
+        ReadDword(VA_FLT_QREAD, &qr);
+        FltReadU8(VA_FLT_LINEH, &lh);
+        FltReadU8(VA_FLT_FONTMODE, &md);
+        TLog("[FLT3D] queue flush 0x00450940 first call: qWrite=%u qRead=%u lineH=%u fontMode=%u", qw, qr, lh, md);
+    }
+}
+
+__declspec(naked) void Hook_Flush() {
+    __asm pushad
+    __asm call FlushTick
+    __asm popad
+    __asm jmp g_origFlush
+}
+
 // one line: the real surface / format / coordinates the game uses for flight text
 static void FltLogPathOnce() {
     if (g_fltPathLogged) return;
@@ -2070,6 +2272,7 @@ static void FltLogPathOnce() {
     TLog("[FLT_PATH] hw3d=%u ([0x0077330C]) drawchar=[0x007C9DB0]=0x%08X lineH=%u fontMode=%u glyphH=%u offX=%u offY=%u pal=%u | sw-fb base=0x%08X pitch=%u height=%u | cursor=%d,%d bnd=%d,%d,%d,%d | path=%s",
          hw, drawchar, lineH, mode, gh, offx, offy, pal, base, pitch, height, cx, cy, bl, br, bt, bb,
          (hw == 0) ? "SW-16bpp-framebuffer (Korean blit)" : "HW-3D-text-queue (diagnostic only, English passthrough)");
+    Flt3dDiagnoseOnce();   // v8: one-shot [FLT3D] facts (read-only)
 }
 
 static int FltPxFromLineH(int lineH) {
@@ -2294,6 +2497,7 @@ static DWORD WINAPI TextHookThread(LPVOID) {
     static const uint8_t kFel6Exp[10] = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x30, 0x08, 0x00, 0x00 };
     static const uint8_t kFepExp[10]  = { 0x8B, 0x44, 0x24, 0x08, 0x81, 0xEC, 0x6C, 0x09, 0x00, 0x00 };
     static const uint8_t kFltExp[9]   = { 0x83, 0xEC, 0x50, 0x53, 0x57, 0x8B, 0x7C, 0x24, 0x5C };
+    static const uint8_t kFlushExp[5] = { 0xA1, 0x0C, 0x33, 0x77, 0x00 };   // mov eax,[0x77330c]
 
     bool ready = false;
     for (int i = 0; i < 900; ++i) {   // up to 90 s for SteamStub .text decryption
@@ -2311,6 +2515,7 @@ static DWORD WINAPI TextHookThread(LPVOID) {
     InstallTextHook(VA_FE_LABEL6, kFel6Exp, 10, (void*)Hook_FeLabel6, g_trampFeLabel6, (void**)&g_origFeLabel6, "FEL6");
     InstallTextHook(VA_FE_PARAGRAPH, kFepExp, 10, (void*)Hook_FeParagraph, g_trampFeParagraph, (void**)&g_origFeParagraph, "FEP");
     InstallTextHook(VA_FLT_DRAWSTRING, kFltExp, 9, (void*)Hook_FltDrawString, g_trampFltDrawString, (void**)&g_origFltDrawString, "FLT");
+    InstallTextHook(VA_FLT_FLUSHFN, kFlushExp, 5, (void*)Hook_Flush, g_trampFlush, (void**)&g_origFlush, "FLUSH");
     g_textReady = 1;
     TLog("[HOOK] text hook install finished (dict=%d fltdict=%d)", g_dictCount, g_fltDictCount);
     return 0;
@@ -2375,7 +2580,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         GetModuleFileNameA(NULL, g_exePath, MAX_PATH);
 
         SYSTEMTIME st; GetLocalTime(&st);
-        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v7 front-end and FLT flight Korean text hooks ===", LOG_VER);
+        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v8 front-end and FLT flight Korean text hooks + [FLT3D] diagnostics ===", LOG_VER);
         Log("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         Log("# The game's WinMM joystick calls are ANSWERED BY THIS BRIDGE (v3 was diagnostic only):");
         Log("#   joyGetNumDevs()      -> 16        (only id 0 succeeds, so XWA accepts just the virtual stick)");
@@ -2395,7 +2600,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         InitializeCriticalSection(&g_tcs);
         g_tcsInit = true;
         fopen_s(&g_tlog, TEXTLOG_FN, "w");
-        TLog("=== XWA Korean patch v7 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP front-end + FLT flight Korean) ===");
+        TLog("=== XWA Korean patch v8 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP front-end + FLT flight Korean + [FLT3D] diagnostics) ===");
         TLog("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         LoadDictionary();
         LoadFltDictionary();
