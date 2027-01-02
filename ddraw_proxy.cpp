@@ -2421,8 +2421,8 @@ static void EnsureKrBaked() {
         ++ok;
     }
     hr = pUnlock((void*)(uintptr_t)surf, NULL);
-    TLog("[FLT3D_KR] baked %d/%d glyphs on page%d (%dx%d cells, class1, advance=%d) Unlock hr=0x%08lX isCached=%u",
-         ok, n, KR_ATLAS_PAGE, KR_COLS, KR_BLOCK, KR_ADVANCE, (unsigned long)hr, *(const uint8_t*)(p + 0x88));
+    TLog("[FLT3D_KR] baked %d/%d glyphs on page%d (%dx%d cells, %d cols, 20-texel grid, class1, advance=%d) Unlock hr=0x%08lX isCached=%u",
+         ok, n, KR_ATLAS_PAGE, KR_BLOCK, KR_BLOCK, KR_COLS, KR_ADVANCE, (unsigned long)hr, *(const uint8_t*)(p + 0x88));
     uint32_t wSP = 0, wA = 0, wM = 0, wW = 0, wI = 0, w0 = 0;
     FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)' ', &wSP);
     FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'A', &wA);
