@@ -1153,6 +1153,16 @@ static CRITICAL_SECTION g_tcs;
 static bool g_tcsInit = false;
 static volatile LONG g_textReady = 0;
 static volatile LONG g_flushCalls = 0;   // v8: text queue flush (0x450940) call counter (used by TextSummary and FlushTick)
+// v9 HW-3D Korean glyph atlas globals (declared here so TextSummary can log them)
+static uint8_t  g_krMap[256 * 6];
+static std::vector<wchar_t> g_krSylList;
+static std::unordered_map<wchar_t, int> g_krSylIdx;
+static volatile LONG g_krState = 0;
+static volatile LONG g_krDrawn = 0;
+static volatile LONG g_krMarks = 0;
+static volatile LONG g_krBusy = 0;
+static int g_krAdvance = 10;
+static bool g_krFirstDrawLogged = false;
 
 static FeDrawTextFn   g_origFeDrawText = NULL;
 static FeUiLabelFn    g_origFeUiLabel = NULL;
@@ -2136,15 +2146,7 @@ static bool FltReadS16(uint32_t va, int* out) {
 #define KR_MAX_SYL            128           // byte codes 0x80..0xFF
 #define KR_CODE_BASE          0x80
 
-static uint8_t  g_krMap[256 * 6];           // our glyph map (6 B/entry: page, word x, word y, class)
-static std::vector<wchar_t> g_krSylList;
-static std::unordered_map<wchar_t, int> g_krSylIdx;
-static volatile LONG g_krState = 0;         // 0 = not baked, 1 = atlas ready, 2 = unavailable (English)
-static volatile LONG g_krDrawn = 0;         // Korean quads really emitted through 0x452440
-static volatile LONG g_krMarks = 0;         // marker entries handled
-static volatile LONG g_krBusy = 0;
-static int g_krAdvance = 10;
-static bool g_krFirstDrawLogged = false;
+// (globals g_krMap / g_krSylList / g_krSylIdx / g_krState / g_krDrawn / g_krMarks / g_krBusy / g_krAdvance / g_krFirstDrawLogged are declared near g_flushCalls above)
 
 typedef void (__cdecl *GlyphQuadFn)(int x, int y, int fw, int fh, int ch, uint32_t color);
 typedef HRESULT (__stdcall *DdsLockFn)(void* self, void* pRect, void* pDesc, DWORD flags, void* hEvent);
