@@ -1,6 +1,13 @@
 // ============================================================================
-// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v8
+// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v9
 // dsound.dll proxy (x86)
+//
+// v9 = v8 (everything below preserved) + HW-3D (hw3d=1) IN-GAME KOREAN TEXT OUTPUT:
+//        the v8 [FLT3D] log showed the original game glyph-quad routine 0x00452440 is
+//        live (0x450A47 patched=0) and that glyph page 1 (256x256, RGBA4444) is still
+//        isCached=0, so v9 bakes its own Hangul atlas into page 1 and draws through
+//        0x452440 directly from the flush hook 0x450940 (see the v9 block below
+//        "v9: HW-3D in-game Korean").  enable_flt=0 still returns 100% English within 1 s.
 //
 // v8 = v7 (everything below preserved) + 1. dictionaries (data only):
 //        FE xwa_korean_dict.tsv 4,047 -> 4,055 entries ("Result: Failed mission." +
@@ -149,7 +156,7 @@
 #define VA_JOY_NUMBUTTONS     0x009F689Au   // byte[2]   slot number of buttons
 #define VA_JOY_MAIN_INDEX     0x009F691Eu   // byte      main controller index
 
-#define LOG_VER               "v8"
+#define LOG_VER               "v9"
 #define DETAIL_LIMIT          48            // detailed [GAME] lines per API
 
 // ---- virtual joystick identity (id 0) -------------------------------------
@@ -1417,6 +1424,8 @@ static std::unordered_map<std::string, std::wstring> g_fltDict;
 static int g_fltDictCount = 0;
 static bool g_fltDictLoaded = false;
 
+static void BuildKrSyllables();   // v9 (defined in the HW-3D Korean block below)
+
 static void LoadFltDictionary() {
     g_fltDict.clear();
     g_fltDictCount = 0;
@@ -1450,6 +1459,7 @@ static void LoadFltDictionary() {
     fclose(f);
     g_fltDictLoaded = g_fltDictCount > 0;
     TLog("[FLTDICT] loaded %d entries from %s", g_fltDictCount, FLTDICT_FN);
+    BuildKrSyllables();   // v9: collect the distinct Hangul syllables for the glyph atlas
 }
 
 static const std::wstring* LookupFltKo(const char* s, std::string* keyOut) {
@@ -1843,6 +1853,9 @@ static void TextSummary() {
          g_thits[0], g_thits[1], g_thits[2], g_thits[3],
          g_tmisses[0], g_tmisses[1], g_tmisses[2], g_tmisses[3],
          g_fltDictCount, g_enableFlt, g_logFlt, g_fltCalls, g_fltHits, g_fltDrawn, g_fltDiag, g_fltMisses, g_flushCalls);
+    if (g_krState == 1) {
+        TLog("[FLT3D_KR] sum kr_state=%ld syllables=%d marks=%ld quads=%ld advance=%d", g_krState, (int)g_krSylList.size(), g_krMarks, g_krDrawn, g_krAdvance);
+    }
 }
 
 // ---------------------------------------------------------------- hooks (FE/FEL/FEL6/FEP)
@@ -2077,6 +2090,354 @@ static bool FltReadS16(uint32_t va, int* out) {
 // Everything here only READS game/wrapper memory, with range checks, and logs
 // one-shot [FLT3D] lines.  Nothing is drawn, no game function is called.
 // ===========================================================================
+
+// ============================================================================
+// v9: HW-3D (hw3d=1) in-game Korean - own glyph atlas on glyph page 1 + flush pre-pass
+// ============================================================================
+// Facts (v8 [FLT3D] log + emulation of the game's own 0x452440 with the decrypted .text):
+//  * flush 0x450940 walks the text queue [0x78281C]..[0x782818] (10-byte entries:
+//    dword color32, word x, word y, byte width, byte char) and calls
+//    0x452440(x, y, lineH, lineH, char, color) for every entry.  width < 12 -> mode 2:
+//    lineH = glyphH = 10, glyph map [0x7B4BF0] = 0x8D5960, width table 0x7D4E80.
+//  * 0x452440 looks up map[char & 0xFF] = {byte page, word x, word y, byte class},
+//    takes page descriptor [0x5FD97C] + page*13 (pData -> XwaTextureSurface, IsCached
+//    at +0x88) and emits a textured quad: with class 0 it samples the 20x20 texel block
+//    [x, x+20] x [y, y+20] of that page (glyphH = 10, d = 10/256) and covers
+//    2*fw x 2*fh screen units at (x, y).
+//  * IsCached == 0 means the ddraw wrapper has not turned that page into a D3D11
+//    texture yet: the first 0x452440 call for the page caches it from the surface
+//    pixels, so what we bake into the surface before that call shows up on screen.
+//
+// v9 therefore:
+//  1. bakes every distinct Hangul syllable of xwa_korean_flt_dict.tsv (<= 128) as 20x20
+//     RGBA4444 art (white RGB, alpha = GDI coverage) into page 1 (256x256, isCached==0)
+//     with Lock(vtbl+0x64)/Unlock(vtbl+0x80), the same calls the game's own glyph page
+//     builder 0x451740 uses;
+//  2. builds our own 256-entry glyph map: map[0x80+i] = {page 1, x, y, class 0} and
+//     writes the advance of those codes into the mode-2 width table 0x7D4E80;
+//  3. Hook_FltDrawString: on a FLT dictionary hit in the HW-3D path, the game's own
+//     0x434FB0 is called with a byte string where each Hangul syllable is replaced by
+//     its atlas code 0x80+i (colour handling / word wrap stay the game's own), and the
+//     queue entries that call produced are marked with width byte 0xFF;
+//  4. FlushKrPrepass (called from the 0x450940 flush hook before the original flush):
+//     for every marker it sets mode-2 state, swaps [0x7B4BF0] to our map and calls
+//     0x452440(x, y, 10, 10, code, color) directly; the marker then becomes a blank
+//     space entry so the original flush draws nothing at that cell.  ASCII entries
+//     (spaces, punctuation) simply lose the marker and are drawn normally.
+//  5. anything unexpected (page already cached, Lock fails, no descriptor, enable_flt=0,
+//     page cached before bake...) -> log [FLT3D_KR] ... and keep 100% English output.
+#define VA_FLT_GLYPHQUAD_FN   0x00452440u   // void __cdecl (int x, int y, int fw, int fh, int ch, uint32_t color)
+#define VA_FLT_QUEUE_BASE     0x007CAB60u   // 0x1001 x 10-byte entries
+#define VA_FLT_WTBL_MODE2     0x007D4E80u   // 256-byte advance table of the 10-px font mode
+#define KR_ATLAS_PAGE         1
+#define KR_BLOCK              20            // texels sampled by one class-0 glyph quad (2 * glyphH)
+#define KR_COLS               12            // 12 x 20 = 240 <= 256
+#define KR_ROWS               12
+#define KR_MAX_SYL            128           // byte codes 0x80..0xFF
+#define KR_CODE_BASE          0x80
+
+static uint8_t  g_krMap[256 * 6];           // our glyph map (6 B/entry: page, word x, word y, class)
+static std::vector<wchar_t> g_krSylList;
+static std::unordered_map<wchar_t, int> g_krSylIdx;
+static volatile LONG g_krState = 0;         // 0 = not baked, 1 = atlas ready, 2 = unavailable (English)
+static volatile LONG g_krDrawn = 0;         // Korean quads really emitted through 0x452440
+static volatile LONG g_krMarks = 0;         // marker entries handled
+static volatile LONG g_krBusy = 0;
+static int g_krAdvance = 10;
+static bool g_krFirstDrawLogged = false;
+
+typedef void (__cdecl *GlyphQuadFn)(int x, int y, int fw, int fh, int ch, uint32_t color);
+typedef HRESULT (__stdcall *DdsLockFn)(void* self, void* pRect, void* pDesc, DWORD flags, void* hEvent);
+typedef HRESULT (__stdcall *DdsUnlockFn)(void* self, void* pRect);
+
+static void BuildKrSyllables() {
+    g_krSylList.clear();
+    g_krSylIdx.clear();
+    for (std::unordered_map<std::string, std::wstring>::iterator it = g_fltDict.begin(); it != g_fltDict.end(); ++it) {
+        const std::wstring& w = it->second;
+        for (size_t i = 0; i < w.size(); ++i) {
+            wchar_t c = w[i];
+            if (c >= 0xAC00 && c <= 0xD7A3 && g_krSylIdx.find(c) == g_krSylIdx.end()) {
+                if ((int)g_krSylList.size() >= KR_MAX_SYL) continue;
+                g_krSylIdx[c] = (int)g_krSylList.size();
+                g_krSylList.push_back(c);
+            }
+        }
+    }
+    g_krState = 0;
+    g_krFirstDrawLogged = false;
+    int n = (int)g_krSylList.size();
+    if (n > 0) TLog("[FLT3D_KR] FLT syllables=%d (atlas codes 0x%02X..0x%02X)", n, KR_CODE_BASE, KR_CODE_BASE + n - 1);
+    else TLog("[FLT3D_KR] FLT syllables=0");
+}
+
+static uint32_t KrQNext(uint32_t i) { ++i; if (i > 0x1000u) i = 0; return i; }
+
+static int KrPageCached() {
+    uint32_t table = 0;
+    if (!ReadDword(VA_FLT_DESCTABLE, &table) || table < 0x10000u) return -1;
+    if (IsBadReadPtr((const void*)(uintptr_t)table, 8 * 13)) return -1;
+    const uint8_t* info = (const uint8_t*)(uintptr_t)(table + KR_ATLAS_PAGE * 13);
+    uint32_t pData = *(const uint32_t*)info;
+    if (pData < 0x10000u || IsBadReadPtr((const void*)(uintptr_t)pData, 0x90)) return -1;
+    return (int)*(const uint8_t*)((const uint8_t*)(uintptr_t)pData + 0x88);
+}
+
+// 20x20 alpha art for one syllable (GDI, white on black, grayscale AA)
+static bool KrRenderGlyph(wchar_t ch, uint8_t* alpha) {
+    ZeroMemory(alpha, KR_BLOCK * KR_BLOCK);
+    HDC dc = CreateCompatibleDC(NULL);
+    if (!dc) return false;
+    BITMAPINFO bi;
+    ZeroMemory(&bi, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = KR_BLOCK;
+    bi.bmiHeader.biHeight = -KR_BLOCK;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = NULL;
+    HBITMAP hb = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!hb || !bits) { DeleteDC(dc); return false; }
+    HGDIOBJ oldB = SelectObject(dc, hb);
+    HFONT hf = CreateFontW(-17, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+                           HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                           ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Malgun Gothic");
+    HGDIOBJ oldF = SelectObject(dc, hf);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    ZeroMemory(bits, KR_BLOCK * KR_BLOCK * 4);
+    SIZE sz; sz.cx = 0; sz.cy = 0;
+    GetTextExtentPoint32W(dc, &ch, 1, &sz);
+    int tx = (KR_BLOCK - sz.cx) / 2;
+    int ty = (KR_BLOCK - sz.cy) / 2;
+    TextOutW(dc, tx, ty, &ch, 1);
+    GdiFlush();
+    const uint8_t* px = (const uint8_t*)bits;
+    for (int i = 0; i < KR_BLOCK * KR_BLOCK; ++i) {
+        unsigned b = px[i * 4], g = px[i * 4 + 1], r = px[i * 4 + 2];
+        unsigned v = r > g ? r : g; if (b > v) v = b;
+        alpha[i] = (uint8_t)v;
+    }
+    SelectObject(dc, oldF);
+    SelectObject(dc, oldB);
+    DeleteObject(hf);
+    DeleteObject(hb);
+    DeleteDC(dc);
+    return true;
+}
+
+static void KrApplyWidths() {
+    int n = (int)g_krSylList.size();
+    if (n > KR_MAX_SYL) n = KR_MAX_SYL;
+    uint32_t wm = 0;
+    FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'M', &wm);
+    int adv = (int)wm;
+    if (adv < 3 || adv > 40) adv = 10;
+    g_krAdvance = adv;
+    if (n > 0 && !IsBadReadPtr((const void*)(uintptr_t)VA_FLT_WTBL_MODE2, 256)) {
+        uint8_t* wt = (uint8_t*)(uintptr_t)VA_FLT_WTBL_MODE2;
+        for (int i = 0; i < n; ++i) wt[KR_CODE_BASE + i] = (uint8_t)adv;
+    }
+}
+
+static void EnsureKrBaked() {
+    if (g_krState != 0) return;
+    if (InterlockedCompareExchange(&g_krBusy, 1, 0) != 0) return;
+    g_krState = 2;   // pessimistic until the bake completes
+    int n = (int)g_krSylList.size();
+    if (n <= 0 || n > KR_MAX_SYL) {
+        TLog("[FLT3D_KR] no atlas syllables (%d) -> English passthrough", n);
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    uint32_t table = 0;
+    if (!ReadDword(VA_FLT_DESCTABLE, &table) || table < 0x10000u || IsBadReadPtr((const void*)(uintptr_t)table, 8 * 13)) {
+        TLog("[FLT3D_KR] descriptor table [0x5FD97C] unreadable -> English passthrough");
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    const uint8_t* info = (const uint8_t*)(uintptr_t)(table + KR_ATLAS_PAGE * 13);
+    uint32_t pData = *(const uint32_t*)info;
+    uint32_t w = *(const uint16_t*)(info + 4), h = *(const uint16_t*)(info + 6);
+    if (pData < 0x10000u || IsBadReadPtr((const void*)(uintptr_t)pData, 0xA0)) {
+        TLog("[FLT3D_KR] page%d pData unreadable -> English passthrough", KR_ATLAS_PAGE);
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    const uint8_t* p = (const uint8_t*)(uintptr_t)pData;
+    uint32_t surf = *(const uint32_t*)(p + 0x04);
+    uint32_t isc  = *(const uint8_t*)(p + 0x88);
+    TLog("[FLT3D_KR] target page%d w=%u h=%u surf=0x%08X isCached=%u", KR_ATLAS_PAGE, w, h, surf, isc);
+    if (isc != 0) {
+        TLog("[FLT3D_KR] page%d already cached by ddraw -> cannot inject (English passthrough)", KR_ATLAS_PAGE);
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    if (w != 256 || h != 256 || surf < 0x10000u || IsBadReadPtr((const void*)(uintptr_t)surf, 0x40)) {
+        TLog("[FLT3D_KR] page%d unexpected size/surface -> English passthrough", KR_ATLAS_PAGE);
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    uint32_t vtbl = *(const uint32_t*)(uintptr_t)surf;
+    if (vtbl < 0x10000u || IsBadReadPtr((const void*)(uintptr_t)vtbl, 0x90)) {
+        TLog("[FLT3D_KR] surface vtable unreadable -> English passthrough");
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    DdsLockFn pLock = *(DdsLockFn*)(uintptr_t)(vtbl + 0x64);
+    DdsUnlockFn pUnlock = *(DdsUnlockFn*)(uintptr_t)(vtbl + 0x80);
+    if (!pLock || !pUnlock) {
+        TLog("[FLT3D_KR] no Lock/Unlock in surface vtable -> English passthrough");
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    uint8_t dds[108];
+    ZeroMemory(dds, sizeof(dds));
+    *(uint32_t*)(dds + 0) = 108;
+    HRESULT hr = pLock((void*)(uintptr_t)surf, NULL, dds, 0x801, NULL);
+    if (hr != 0) {
+        TLog("[FLT3D_KR] Lock(page%d) failed hr=0x%08lX -> English passthrough", KR_ATLAS_PAGE, (unsigned long)hr);
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    uint32_t lp = *(const uint32_t*)(dds + 0x24);
+    int32_t pitch = *(const int32_t*)(dds + 0x10);
+    uint32_t dw = *(const uint32_t*)(dds + 0x0C), dh = *(const uint32_t*)(dds + 0x08);
+    TLog("[FLT3D_KR] Lock ok lpSurface=0x%08X pitch=%d w=%u h=%u", lp, pitch, dw, dh);
+    if (lp < 0x10000u || pitch < 512 || pitch > 4096 || !IsRangeWritable((const void*)(uintptr_t)lp, (size_t)pitch * 256)) {
+        pUnlock((void*)(uintptr_t)surf, NULL);
+        TLog("[FLT3D_KR] locked surface not writable -> English passthrough");
+        InterlockedExchange(&g_krBusy, 0);
+        return;
+    }
+    uint8_t alpha[KR_BLOCK * KR_BLOCK];
+    int ok = 0;
+    ZeroMemory(g_krMap, sizeof(g_krMap));
+    for (int i = 0; i < n; ++i) {
+        int col = i % KR_COLS, row = i / KR_COLS;
+        if (row >= KR_ROWS) break;
+        int bx = col * KR_BLOCK, by = row * KR_BLOCK;
+        if (!KrRenderGlyph(g_krSylList[i], alpha)) continue;
+        for (int ry = 0; ry < KR_BLOCK; ++ry) {
+            uint16_t* rowp = (uint16_t*)(uintptr_t)(lp + (uint32_t)(by + ry) * (uint32_t)pitch + (uint32_t)bx * 2u);
+            const uint8_t* ar = alpha + ry * KR_BLOCK;
+            for (int rx = 0; rx < KR_BLOCK; ++rx) {
+                unsigned a = ar[rx];
+                uint16_t v = 0;
+                if (a >= 16) {
+                    unsigned a4 = a >> 4; if (a4 > 15) a4 = 15;
+                    v = (uint16_t)((a4 << 12) | 0x0FFFu);   // RGBA4444: white RGB, alpha = coverage
+                }
+                rowp[rx] = v;
+            }
+        }
+        uint8_t* e = &g_krMap[(KR_CODE_BASE + i) * 6];
+        e[0] = (uint8_t)KR_ATLAS_PAGE;
+        *(uint16_t*)(e + 1) = (uint16_t)bx;
+        *(uint16_t*)(e + 3) = (uint16_t)by;
+        e[5] = 0;   // class 0: 0x452440 samples the 20x20 block [x,x+20] x [y,y+20]
+        ++ok;
+    }
+    hr = pUnlock((void*)(uintptr_t)surf, NULL);
+    TLog("[FLT3D_KR] baked %d/%d glyphs on page%d (%dx%d blocks, class0) Unlock hr=0x%08lX isCached=%u",
+         ok, n, KR_ATLAS_PAGE, KR_COLS, KR_BLOCK, (unsigned long)hr, *(const uint8_t*)(p + 0x88));
+    uint32_t wSP = 0, wA = 0, wM = 0, wW = 0, wI = 0, w0 = 0;
+    FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)' ', &wSP);
+    FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'A', &wA);
+    FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'M', &wM);
+    FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'W', &wW);
+    FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'I', &wI);
+    FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'0', &w0);
+    KrApplyWidths();
+    TLog("[FLT3D_KR] mode2 widthTbl: ' '=%u A=%u M=%u W=%u I=%u 0=%u -> korean advance=%d", wSP, wA, wM, wW, wI, w0, g_krAdvance);
+    if (ok > 0) g_krState = 1;
+    InterlockedExchange(&g_krBusy, 0);
+}
+
+// Hangul syllable -> atlas code 0x80+i; plain ASCII stays; anything else fails the line.
+static bool KrMakeByteString(const std::wstring& ko, std::string* out) {
+    out->clear();
+    if (ko.empty() || ko.size() > 400) return false;
+    for (size_t i = 0; i < ko.size(); ++i) {
+        wchar_t c = ko[i];
+        if (c >= 0xAC00 && c <= 0xD7A3) {
+            std::unordered_map<wchar_t, int>::iterator it = g_krSylIdx.find(c);
+            if (it == g_krSylIdx.end()) return false;
+            int code = KR_CODE_BASE + it->second;
+            if (code > 0xFF) return false;
+            out->push_back((char)code);
+        } else if (c == L'\n' || c == L'$') {
+            out->push_back('\n');
+        } else if (c > 0 && c < 0x80) {
+            out->push_back((char)c);
+        } else {
+            return false;
+        }
+    }
+    return !out->empty();
+}
+
+// Called from the 0x450940 flush hook (Hook_Flush) right before the original flush:
+// draws every marked Hangul queue entry through the game's own 0x452440 with our map.
+static void __cdecl FlushKrPrepass(void) {
+    if (g_enableFlt == 0 || !g_fltDictLoaded) return;
+    uint32_t hw = 1;
+    if (!ReadDword(VA_FLT_HWFLAG, &hw) || hw == 0) return;
+    if (g_krState == 0) EnsureKrBaked();
+    if (g_krState != 1) return;
+    uint32_t qW = 0, qR = 0;
+    if (!ReadDword(VA_FLT_QWRITE, &qW) || !ReadDword(VA_FLT_QREAD, &qR)) return;
+    if (qW > 0x1000u || qR > 0x1000u || qW == qR) return;
+    const uint8_t* qb = (const uint8_t*)(uintptr_t)VA_FLT_QUEUE_BASE;
+    if (IsBadReadPtr(qb, 0x1001 * 10)) return;
+    bool any = false;
+    for (uint32_t i = qR; i != qW; ) {
+        if (qb[i * 10 + 8] == 0xFF) { any = true; break; }
+        i = KrQNext(i);
+    }
+    if (!any) return;
+    if (InterlockedCompareExchange(&g_krBusy, 1, 0) != 0) return;
+
+    // mode 2 state exactly as the original flush sets it for an entry with width < 12
+    *(uint8_t*)(uintptr_t)VA_FLT_FONTMODE = 2;
+    *(uint8_t*)(uintptr_t)VA_FLT_LINEH = 10;
+    *(uint16_t*)(uintptr_t)VA_FLT_GLYPHH = 10;
+    *(uint32_t*)(uintptr_t)VA_FLT_WIDTHTBL = VA_FLT_WTBL_MODE2;
+    KrApplyWidths();
+
+    uint32_t savedMap = *(const uint32_t*)(uintptr_t)VA_FLT_CURMAP;
+    *(uint32_t*)(uintptr_t)VA_FLT_CURMAP = (uint32_t)(uintptr_t)g_krMap;
+    GlyphQuadFn gq = (GlyphQuadFn)(uintptr_t)VA_FLT_GLYPHQUAD_FN;
+    int n = (int)g_krSylList.size();
+    int localDrawn = 0;
+    for (uint32_t i = qR; i != qW; ) {
+        uint8_t* e = (uint8_t*)(uintptr_t)(VA_FLT_QUEUE_BASE + (uintptr_t)i * 10u);
+        if (e[8] == 0xFF) {
+            unsigned ch = e[9];
+            if ((int)ch >= KR_CODE_BASE && (int)ch < KR_CODE_BASE + n) {
+                int x = *(uint16_t*)(e + 4), y = *(uint16_t*)(e + 6);
+                uint32_t color = *(uint32_t*)e;
+                gq(x, y, 10, 10, (int)ch, color);
+                ++localDrawn;
+                e[9] = 0x20;   // the original flush then draws a blank space instead of the ASCII glyph
+            }
+            e[8] = 10;         // back to the normal mode-2 width byte
+        }
+        i = KrQNext(i);
+    }
+    *(uint32_t*)(uintptr_t)VA_FLT_CURMAP = savedMap;
+    if (localDrawn > 0) {
+        InterlockedExchangeAdd(&g_krDrawn, (LONG)localDrawn);
+        InterlockedExchangeAdd(&g_krMarks, (LONG)localDrawn);
+        if (!g_krFirstDrawLogged) {
+            g_krFirstDrawLogged = true;
+            TLog("[FLT3D_KR] first 0x452440 Korean draw: glyphs=%d (page%d isCached now=%d)", localDrawn, KR_ATLAS_PAGE, KrPageCached());
+        }
+    }
+    InterlockedExchange(&g_krBusy, 0);
+}
+
 static bool g_flt3dDiagDone = false;
 typedef void (__cdecl *FlushTrampFn)(void);
 static FlushTrampFn g_origFlush = NULL;
@@ -2227,6 +2588,7 @@ static void Flt3dDiagnoseOnce() {
 // The naked hook saves all registers, calls a plain cdecl helper, restores and jumps into the
 // trampoline (stolen instruction + jmp 0x00450945).  The flush itself is unchanged.
 static void __cdecl FlushTick(void) {
+    FlushKrPrepass();   // v9: draw marked Hangul queue entries through 0x452440 (own map)
     LONG n = InterlockedIncrement(&g_flushCalls);
     if (n == 1) {
         uint32_t qw = 0, qr = 0, lh = 0, md = 0;
@@ -2370,7 +2732,7 @@ static bool FltDrawSw(const std::wstring& ko, const char* s, int* pxOut, int* xO
 static void FltLogHitOnce(int mode, const std::string& key, const std::wstring& ko,
                           int curX, int curY, uint32_t pal, int usedPx) {
     if (g_fltHitSeen.size() > 800) return;
-    std::string id = std::string(mode ? "D|" : "S|") + key;
+    std::string id = std::string(1, (char)('0' + (mode < 0 ? 0 : (mode > 2 ? 2 : mode)))) + "|" + key;
     if (g_fltHitSeen.find(id) != g_fltHitSeen.end()) return;
     g_fltHitSeen[id] = 1;
     uint32_t hw = 1, lineH = 0, modeF = 0, offx = 0, offy = 0;
@@ -2387,8 +2749,9 @@ static void FltLogHitOnce(int mode, const std::string& key, const std::wstring& 
     char esc[1400];
     EscapeForLog(key.c_str(), esc, sizeof(esc));
     std::string kou8 = WideToUtf8(ko);
+    const char* modeStr = (mode == 0) ? "SW(drawn)" : ((mode == 1) ? "HW-KR(drawn)" : "HW-DIAG(not drawn)");
     TLog("[FLT_HIT] mode=%s hw3d=%u x=%d y=%d off=%u,%u col=%u h=%u m=%u px=%d bnd=%d,%d,%d,%d \"%s\" -> \"%s\"",
-         mode ? "HW-DIAG(not drawn)" : "SW(drawn)", hw, curX, curY, offx, offy, pal, lineH, modeF, usedPx, bl, br, bt, bb, esc, kou8.c_str());
+         modeStr, hw, curX, curY, offx, offy, pal, lineH, modeF, usedPx, bl, br, bt, bb, esc, kou8.c_str());
 }
 
 static void FltLogMissOnce(const char* s) {
@@ -2431,17 +2794,42 @@ static void __cdecl Hook_FltDrawString(const char* s) {
             uint32_t lineH = 8;
             FltReadU8(VA_FLT_LINEH, &lineH);
             int drawn = 0, usedPx = 0, dx = 0, dy = 0;
+            int mode = 2;   // 0 = SW blit, 1 = HW-3D Korean (own atlas through 0x452440), 2 = diagnostic only
             if (hw == 0) {
+                mode = 0;
                 if (FltDrawSw(*ko, s, &usedPx, &dx, &dy)) {
                     drawn = 1;
                     curX = dx; curY = dy;
                     InterlockedIncrement(&g_fltDrawn);
                 }
             } else {
-                InterlockedIncrement(&g_fltDiag);
-                usedPx = FltPxFromLineH((int)lineH);
+                // v9: HW-3D text queue path.  Feed the game's own 0x434FB0 a byte string in
+                // which every Hangul syllable is our atlas code 0x80+i, then mark the queue
+                // entries that call enqueued (width byte 0xFF); FlushKrPrepass draws them
+                // with 0x452440 + our glyph map before the original flush runs.
+                if (g_krState == 0) EnsureKrBaked();
+                std::string bytes;
+                if (g_krState == 1 && g_origFltDrawString && KrMakeByteString(*ko, &bytes)) {
+                    uint32_t q0 = 0, q1 = 0;
+                    bool qok0 = ReadDword(VA_FLT_QWRITE, &q0) && q0 <= 0x1000u;
+                    KrApplyWidths();   // advance widths must be in place before the game queues
+                    g_origFltDrawString(bytes.c_str());
+                    if (qok0 && ReadDword(VA_FLT_QWRITE, &q1) && q1 <= 0x1000u && q1 != q0) {
+                        for (uint32_t i = q0; i != q1; i = KrQNext(i)) {
+                            uint8_t* e = (uint8_t*)(uintptr_t)(VA_FLT_QUEUE_BASE + (uintptr_t)i * 10u);
+                            if (e[8] != 0xFF) e[8] = 0xFF;
+                        }
+                    }
+                    drawn = 1;
+                    mode = 1;
+                    usedPx = (int)lineH;
+                    InterlockedIncrement(&g_fltDrawn);
+                } else {
+                    InterlockedIncrement(&g_fltDiag);
+                    usedPx = FltPxFromLineH((int)lineH);
+                }
             }
-            if (g_logFlt != 0) FltLogHitOnce(drawn ? 0 : 1, key, *ko, curX, curY, pal, usedPx);
+            if (g_logFlt != 0) FltLogHitOnce(drawn ? mode : 2, key, *ko, curX, curY, pal, usedPx);
             if (drawn) return;   // Korean was written; the English string is not drawn
         } else {
             InterlockedIncrement(&g_fltMisses);
@@ -2580,7 +2968,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         GetModuleFileNameA(NULL, g_exePath, MAX_PATH);
 
         SYSTEMTIME st; GetLocalTime(&st);
-        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v8 front-end and FLT flight Korean text hooks + [FLT3D] diagnostics ===", LOG_VER);
+        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v9 front-end Korean + HW-3D (hw3d=1) FLT flight Korean glyph atlas ===", LOG_VER);
         Log("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         Log("# The game's WinMM joystick calls are ANSWERED BY THIS BRIDGE (v3 was diagnostic only):");
         Log("#   joyGetNumDevs()      -> 16        (only id 0 succeeds, so XWA accepts just the virtual stick)");
@@ -2600,7 +2988,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         InitializeCriticalSection(&g_tcs);
         g_tcsInit = true;
         fopen_s(&g_tlog, TEXTLOG_FN, "w");
-        TLog("=== XWA Korean patch v8 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP front-end + FLT flight Korean + [FLT3D] diagnostics) ===");
+        TLog("=== XWA Korean patch v9 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP front-end + FLT flight Korean + [FLT3D] diagnostics + HW-3D [FLT3D_KR] Korean glyph atlas) ===");
         TLog("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         LoadDictionary();
         LoadFltDictionary();
