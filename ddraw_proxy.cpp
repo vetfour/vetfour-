@@ -36,6 +36,12 @@
 //     are patched too.
 //
 // Log: xwing_joy_log.txt (next to the game exe, i.e. current directory)
+//
+// v17 general build (compile with /DXW_GENERAL_BUILD) — for everyone else:
+//   Korean text hooks only (16b HUD + 8b menu/briefing + HIT8STRIP + v17 dict).
+//   No joystick IAT hooks, no Razer (0x1532) filtering / SideWinder DirectInput bridge,
+//   no memory dump. The game's own joystick handling (Windows default) is left untouched.
+//   Log: xwing_korean_log.txt (banner / dict / hooks only; no text or unmatched logs).
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -44,8 +50,10 @@
 #include <stdarg.h>
 #include <string.h>
 #include <stdint.h>
+#ifndef XW_GENERAL_BUILD
 #include <mmsystem.h>
 #include <dinput.h>
+#endif
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -132,6 +140,7 @@ static int PatchPointerInModule(HMODULE hMod, void* oldPtr, void* newPtr, const 
     return patched;
 }
 
+#ifndef XW_GENERAL_BUILD
 // ---------------------------------------------------------------------------
 // Razer / virtual pad filtering (same rules as TIE95 v47)
 // ---------------------------------------------------------------------------
@@ -453,6 +462,7 @@ static DWORD WINAPI JoyHookThread(LPVOID) {
     }
     return 0;
 }
+#endif // !XW_GENERAL_BUILD (joystick IAT hooks / Razer filter / SideWinder bridge)
 
 // MessageBoxA logging (e.g. "joystick required" type popups)
 typedef int (WINAPI *MessageBoxAFn)(HWND, LPCSTR, LPCSTR, UINT);
@@ -484,6 +494,7 @@ static DWORD WINAPI MsgBoxHookThread(LPVOID) {
     return 0;
 }
 
+#ifndef XW_GENERAL_BUILD
 // ---------------------------------------------------------------------------
 // v7: memory dump of the SteamStub-decrypted image (.text / .rdata / .data)
 //     One dump per process, once the game's window is visible (or DirectSound
@@ -742,6 +753,7 @@ static DWORD WINAPI MemDumpThread(LPVOID) {
     DumpNow("timeout 120s");
     return 0;
 }
+#endif // !XW_GENERAL_BUILD (v7 memory dump)
 
 
 // ================= v9: Korean TTF rendering hooks (16b HUD + 8b menu/briefing) =================
@@ -826,11 +838,13 @@ static uint8_t g_trampGlyphBlit[32];
 // ---------------------------------------------------------------- dictionary (UTF-8 EN<TAB>KO)
 static std::unordered_map<std::string, std::wstring> g_dict;
 static int g_dictCount = 0;
+#ifndef XW_GENERAL_BUILD
 static FILE* g_textLog = NULL;
 static FILE* g_unmatchedLog = NULL;
 static int g_textLogLines = 0;
 static std::unordered_map<std::string, int> g_seenText;
 static std::unordered_map<std::string, int> g_seenUnmatched;
+#endif
 
 static std::string WideToUtf8Str(const std::wstring& w) {
     if (w.empty()) return "";
@@ -1138,6 +1152,7 @@ static const std::wstring* LookupDict8(const char* s, std::string* keyOut) {
     return NULL;
 }
 
+#ifndef XW_GENERAL_BUILD
 // ---------------------------------------------------------------- logging (concise, capped)
 static void EscapeForLogStr(const char* s, std::string* out) {
     out->clear();
@@ -1176,6 +1191,7 @@ static void LogUnmatchedStr(const char* s) {
     }
     LogTextOnce("[MISS] \"" + esc + "\"");
 }
+#endif // !XW_GENERAL_BUILD (dev text log / unmatched log)
 
 // ---------------------------------------------------------------- GDI text bitmap cache
 static HDC g_memDC = NULL;
@@ -1442,10 +1458,12 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
             if (inStrip) {
                 if (Draw8bitKoreanStrip(*ko, col, bmode, bpx, rawH)) {
                     g_active8.active = false;
+#ifndef XW_GENERAL_BUILD
                     std::string esc; EscapeForLogStr(s, &esc);
                     char pre[160];
                     sprintf_s(pre, sizeof(pre), "[HIT8STRIP] (raw 0,0) col=%u h=%d px=%d \"", (unsigned)col, rawH, bpx);
                     LogTextOnce(std::string(pre) + esc + "\" -> \"" + WideToUtf8Str(*ko) + "\"");
+#endif
                     return;
                 }
             }
@@ -1466,11 +1484,13 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
                 g_active8.y = y;
                 g_active8.w = g_last8Width;
                 g_last8x = x; g_last8y = y; g_last8h = rawH;
+#ifndef XW_GENERAL_BUILD
                 std::string esc; EscapeForLogStr(s, &esc);
                 char pre[160];
                 if (fix00) sprintf_s(pre, sizeof(pre), "[HIT8FIX] x=%d y=%d (raw 0,0) col=%u h=%d px=%d \"", x, y, (unsigned)col, rawH, bpx);
                 else sprintf_s(pre, sizeof(pre), "[HIT8] x=%d y=%d col=%u h=%d px=%d \"", x, y, (unsigned)col, rawH, bpx);
                 LogTextOnce(std::string(pre) + esc + "\" -> \"" + WideToUtf8Str(*ko) + "\"");
+#endif
                 return;
             }
         } else {
@@ -1487,7 +1507,9 @@ static void __cdecl Hooked_GlyphBlit(uint32_t a1, uint32_t a2, uint32_t a3, uint
             }
             if (g_active8.active && (g_active8.x != x || g_active8.y != y || !StartsWithKey(s, g_active8.enKey)))
                 g_active8.active = false;
+#ifndef XW_GENERAL_BUILD
             LogUnmatchedStr(s);
+#endif
         }
     }
     g_origGlyphBlit(a1, a2, a3, a4, a5, a6, a7);
@@ -1544,12 +1566,14 @@ static bool Draw16bitKorean(const std::wstring& ko) {
         }
     }
     *(int16_t*)(uintptr_t)XW_ADDR_CURSOR_X = (int16_t)(curX + bmp->textW);
+#ifndef XW_GENERAL_BUILD
     static int g_rlogs = 0;
     if (g_rlogs < 20) {
         ++g_rlogs;
         LogMsg("[HUDKO] x=%d y=%d rawH=%d px=%d w=%d col=%u bnd=%d,%d,%d,%d\n",
                (int)curX, (int)curY, rawH, drawPx, bmp->textW, (unsigned)colorIdx, left, right, top, bottom);
     }
+#endif
     return true;
 }
 
@@ -1563,12 +1587,16 @@ static void __cdecl Hooked_DrawColoredString(const char* s) {
             const std::wstring* ko = LookupFlightDict(s, &key);
             if (ko) {
                 if (Draw16bitKorean(*ko)) {
+#ifndef XW_GENERAL_BUILD
                     std::string esc; EscapeForLogStr(s, &esc);
                     LogTextOnce("[HIT16] \"" + esc + "\" -> \"" + WideToUtf8Str(*ko) + "\"");
+#endif
                     return;
                 }
             } else {
+#ifndef XW_GENERAL_BUILD
                 LogUnmatchedStr(s);
+#endif
             }
         }
     }
@@ -1643,8 +1671,10 @@ static DWORD WINAPI TextHookThread(LPVOID) {
         LogMsg("[KO] timeout waiting for decrypted code - Korean hooks NOT installed\n");
         return 0;
     }
+#ifndef XW_GENERAL_BUILD
     fopen_s(&g_textLog, "xwing_text_log.txt", "w");
     fopen_s(&g_unmatchedLog, "xwing_unmatched_drawstring.txt", "w");
+#endif
     LoadDictionary();
     LogMsg("[KO] decrypted code detected; installing Korean hooks (dict=%d)\n", g_dictCount);
     InstallJmpHook(XW_ADDR_DRAW_COLORED_STRING, kDrawExp, 7, (void*)Hooked_DrawColoredString, g_trampDrawColored, (void**)&g_origDrawColoredString, "DrawColoredString");
@@ -1667,13 +1697,20 @@ extern "C" {
 BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(hMod);
+#ifdef XW_GENERAL_BUILD
+        fopen_s(&g_log, "xwing_korean_log.txt", "w");
+        LogMsg("=== X-Wing Korean patch v17 general (16b HUD + 8b menu/briefing + v17 dict; no joystick hooks) ===\n");
+#else
         fopen_s(&g_log, "xwing_joy_log.txt", "w");
         LogMsg("=== X-Wing Korean patch v17 (joy bridge v6 + 16b HUD + 8b menu/briefing + v17 dict) ===\n");
+#endif
         char exe[MAX_PATH] = {0};
         GetModuleFileNameA(NULL, exe, MAX_PATH);
         LogMsg("[INFO] exe=%s\n", exe);
         LoadSystemDSound();
+#ifndef XW_GENERAL_BUILD
         CreateThread(NULL, 0, JoyHookThread, NULL, 0, NULL);
+#endif
         CreateThread(NULL, 0, MsgBoxHookThread, NULL, 0, NULL);
         CreateThread(NULL, 0, TextHookThread, NULL, 0, NULL);
         LogMsg("[KO] Korean text hook thread started\n");
