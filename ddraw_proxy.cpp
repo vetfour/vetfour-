@@ -1145,6 +1145,7 @@ static FILE* g_tlog = NULL;
 static CRITICAL_SECTION g_tcs;
 static bool g_tcsInit = false;
 static volatile LONG g_textReady = 0;
+static volatile LONG g_flushCalls = 0;   // v8: text queue flush (0x450940) call counter (used by TextSummary and FlushTick)
 
 static FeDrawTextFn   g_origFeDrawText = NULL;
 static FeUiLabelFn    g_origFeUiLabel = NULL;
@@ -2077,7 +2078,6 @@ static bool FltReadS16(uint32_t va, int* out) {
 // one-shot [FLT3D] lines.  Nothing is drawn, no game function is called.
 // ===========================================================================
 static bool g_flt3dDiagDone = false;
-static volatile LONG g_flushCalls = 0;
 typedef void (__cdecl *FlushTrampFn)(void);
 static FlushTrampFn g_origFlush = NULL;
 static uint8_t g_trampFlush[32];
