@@ -43,6 +43,10 @@
 //   no memory dump. The game's own joystick handling (Windows default) is left untouched.
 //   Log: xwing_korean_log.txt (banner / dict / hooks only; no text or unmatched logs).
 
+// xwing-general branch = general distribution build (for everyone): this one line turns on
+// the Korean-text-only variant (no joystick IAT hooks, no Razer filter / SideWinder bridge).
+#define XW_GENERAL_BUILD 1
+
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
