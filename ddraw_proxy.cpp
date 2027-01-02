@@ -1,6 +1,19 @@
 // ============================================================================
-// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v9
+// X-Wing Alliance (XWINGALLIANCE.EXE, Steam v2.02) - KOREAN PATCH v10
 // dsound.dll proxy (x86)
+//
+// v10 = v9 (everything below preserved) + HW-3D Korean glyph GEOMETRY FIX (v9 on-screen
+//        result: Hangul torn diagonally, twice too big, overlapping lines):
+//        the game's own 10-px flight font draws EVERY glyph as ONE 20x20 triangle from
+//        0x452440; the 10x10 character cell is one corner quadrant of that triangle:
+//          class 1 -> triangle (X-10,Y)(X+10,Y)(X+10,Y+20), cell [X,X+10]x[Y,Y+10],
+//                     texels [x-10,x+10]x[y,y+20], cell texels [x,x+10]x[y,y+10]
+//          class 2 -> triangle (X,Y-10)(X,Y+10)(X+20,Y+10), same cell/texel rule
+//        v9 used class 0 (never used by the game) and baked 20x20 art, so only the
+//        upper-left half of a double-size block was drawn.  v10 bakes each syllable as a
+//        crisp 10x10 glyph (same cell as the game's own font) into page 1 on a 20-texel
+//        grid and gives every code a class-1 map entry, so the game draws it 1:1 inside
+//        the normal 10x10 character cell; advance = 10 px (KR_ADVANCE).
 //
 // v9 = v8 (everything below preserved) + HW-3D (hw3d=1) IN-GAME KOREAN TEXT OUTPUT:
 //        the v8 [FLT3D] log showed the original game glyph-quad routine 0x00452440 is
@@ -156,7 +169,7 @@
 #define VA_JOY_NUMBUTTONS     0x009F689Au   // byte[2]   slot number of buttons
 #define VA_JOY_MAIN_INDEX     0x009F691Eu   // byte      main controller index
 
-#define LOG_VER               "v9"
+#define LOG_VER               "v10"
 #define DETAIL_LIMIT          48            // detailed [GAME] lines per API
 
 // ---- virtual joystick identity (id 0) -------------------------------------
@@ -2102,7 +2115,7 @@ static bool FltReadS16(uint32_t va, int* out) {
 // ===========================================================================
 
 // ============================================================================
-// v9: HW-3D (hw3d=1) in-game Korean - own glyph atlas on glyph page 1 + flush pre-pass
+// v9/v10: HW-3D (hw3d=1) in-game Korean - own glyph atlas on glyph page 1 + flush pre-pass
 // ============================================================================
 // Facts (v8 [FLT3D] log + emulation of the game's own 0x452440 with the decrypted .text):
 //  * flush 0x450940 walks the text queue [0x78281C]..[0x782818] (10-byte entries:
@@ -2111,20 +2124,43 @@ static bool FltReadS16(uint32_t va, int* out) {
 //    lineH = glyphH = 10, glyph map [0x7B4BF0] = 0x8D5960, width table 0x7D4E80.
 //  * 0x452440 looks up map[char & 0xFF] = {byte page, word x, word y, byte class},
 //    takes page descriptor [0x5FD97C] + page*13 (pData -> XwaTextureSurface, IsCached
-//    at +0x88) and emits a textured quad: with class 0 it samples the 20x20 texel block
-//    [x, x+20] x [y, y+20] of that page (glyphH = 10, d = 10/256) and covers
-//    2*fw x 2*fh screen units at (x, y).
+//    at +0x88) and emits ONE textured TRIANGLE (emulator: 3 vertices, 1 D3D triangle;
+//    nverts is 3, only the screen-clipped path uses 4).  With fw = fh = glyphH = 10:
+//      class 1: (X-10,Y)(X+10,Y)(X+10,Y+20)  texels [x-10,x+10] x [y,y+20]
+//      class 2: (X,Y-10)(X,Y+10)(X+20,Y+10)  texels [x,x+20] x [y-10,y+10]
+//      class 0: (X,Y)(X+20,Y)(X,Y+20)        texels [x,x+20] x [y,y+20]   (game never
+//               puts class 0 into its own map - only control chars 0..31 are 0)
+//    In every case the 10x10 CHARACTER CELL [X,X+10] x [Y,Y+10] is one corner quadrant,
+//    and it maps 1:1 onto the 10x10 texel cell [x,x+10] x [y,y+10] at the map entry's
+//    (x, y): the game's own 10-px font keeps its glyph art in that cell and leaves the
+//    rest of the triangle transparent (the 3-periodic class grid in the map is the
+//    packing rule that keeps those empty triangle wings from hitting other glyphs).
+//  * v9 used class 0 with 20x20 art (block [x,x+20] x [y,y+20] drawn at [X,X+20]x[Y,Y+20]):
+//    only the upper-left triangle of a double-size block reached the screen -> Hangul was
+//    torn along the TL-TR-BL diagonal (the diagonal edge visible on the screenshot),
+//    twice as tall as a line (20 px vs lineH 10) and overlapped the text around it.
+//  * v10 fix: 10x10 crisp 1-bit glyph art per syllable (Malgun Gothic -10 px, AA measured,
+//    ink centred, threshold KR_INK_THR=80) written into the 10x10 cell [x,x+10]x[y,y+10]
+//    and map entries with class 1: the game draws the triangle (X-10,Y)(X+10,Y)(X+10,Y+20)
+//    whose visible 10x10 cell [X,X+10]x[Y,Y+10] is the glyph 1:1 - the exact same cell the
+//    game's own English 10-px flight font uses (no size change, no clipping, no overlap).
 //  * IsCached == 0 means the ddraw wrapper has not turned that page into a D3D11
 //    texture yet: the first 0x452440 call for the page caches it from the surface
 //    pixels, so what we bake into the surface before that call shows up on screen.
 //
-// v9 therefore:
-//  1. bakes every distinct Hangul syllable of xwa_korean_flt_dict.tsv (<= 128) as 20x20
-//     RGBA4444 art (white RGB, alpha = GDI coverage) into page 1 (256x256, isCached==0)
-//     with Lock(vtbl+0x64)/Unlock(vtbl+0x80), the same calls the game's own glyph page
-//     builder 0x451740 uses;
-//  2. builds our own 256-entry glyph map: map[0x80+i] = {page 1, x, y, class 0} and
-//     writes the advance of those codes into the mode-2 width table 0x7D4E80;
+// v9/v10 therefore:
+//  1. bakes every distinct Hangul syllable of xwa_korean_flt_dict.tsv (<= 128) as 10x10
+//     RGBA4444 art (white RGB 0x0FFF, alpha 0x F) into page 1 (256x256, isCached==0, the
+//     10-px font mode uses pages 5..7 so page 1 is free) with Lock(vtbl+0x64)/Unlock
+//     (vtbl+0x80), the same calls the game's own glyph page builder 0x451740 uses.  The
+//     whole page is zeroed first so the class-1 triangles' empty wings stay transparent.
+//     Cells sit on a 20-texel grid: x = 10 + col*20 (10..230), y = row*20 (0..220) ->
+//     every class-1 block [x-10,x+10] x [y,y+20] is inside 0..240 and never touches the
+//     neighbouring cell (12 x 12 = 144 cells >= 81 syllables).
+//  2. builds our own 256-entry glyph map: map[0x80+i] = {page 1, x, y, class 1} and
+//     writes the advance of those codes into the mode-2 width table 0x7D4E80 (= 10 px,
+//     KR_ADVANCE - the game's cursor advance is (widthTbl*entryWidth + glyphH/2)/glyphH
+//     and 0x4E6F20 word width uses the same formula);
 //  3. Hook_FltDrawString: on a FLT dictionary hit in the HW-3D path, the game's own
 //     0x434FB0 is called with a byte string where each Hangul syllable is replaced by
 //     its atlas code 0x80+i (colour handling / word wrap stay the game's own), and the
@@ -2140,9 +2176,14 @@ static bool FltReadS16(uint32_t va, int* out) {
 #define VA_FLT_QUEUE_BASE     0x007CAB60u   // 0x1001 x 10-byte entries
 #define VA_FLT_WTBL_MODE2     0x007D4E80u   // 256-byte advance table of the 10-px font mode
 #define KR_ATLAS_PAGE         1
-#define KR_BLOCK              20            // texels sampled by one class-0 glyph quad (2 * glyphH)
-#define KR_COLS               12            // 12 x 20 = 240 <= 256
-#define KR_ROWS               12
+#define KR_BLOCK              10            // glyph cell 10x10 px == the game's own 10-px flight font cell
+#define KR_PITCH_X            20            // class-1 block is 20 texels wide: [x-10,x+10]
+#define KR_PITCH_Y            20            // class-1 block is 20 texels tall: [y,y+20]
+#define KR_X0                 10            // first cell x so the block starts at x-10 = 0
+#define KR_COLS               12            // x = 10 + col*20 -> 10..230 (block ends 240 <= 256)
+#define KR_ROWS               12            // y = row*20 -> 0..220 (block ends 240 <= 256)
+#define KR_ADVANCE            10            // mode-2 width table value for our codes (= px per syllable)
+#define KR_INK_THR            80            // GDI gray >= this -> ink (1-bit glyph, like the game font)
 #define KR_MAX_SYL            128           // byte codes 0x80..0xFF
 #define KR_CODE_BASE          0x80
 
@@ -2185,7 +2226,13 @@ static int KrPageCached() {
     return (int)*(const uint8_t*)((const uint8_t*)(uintptr_t)pData + 0x88);
 }
 
-// 20x20 alpha art for one syllable (GDI, white on black, grayscale AA)
+// 10x10 alpha art for one syllable (GDI, white on black, grayscale AA then threshold).
+// The glyph is drawn into a 32x32 scratch DIB at the cell's em size (Malgun Gothic
+// -KR_BLOCK, FW_NORMAL), the real ink box is measured, centred in the 10x10 cell and
+// thresholded to a crisp 1-bit mask (KR_INK_THR) - the same kind of pixel letter as the
+// game's own 10-px flight font.  If the ink is wider/taller than the cell it is box-
+// sampled down into the cell instead of being clipped.
+#define KR_SCRATCH   32
 static bool KrRenderGlyph(wchar_t ch, uint8_t* alpha) {
     ZeroMemory(alpha, KR_BLOCK * KR_BLOCK);
     HDC dc = CreateCompatibleDC(NULL);
@@ -2193,8 +2240,8 @@ static bool KrRenderGlyph(wchar_t ch, uint8_t* alpha) {
     BITMAPINFO bi;
     ZeroMemory(&bi, sizeof(bi));
     bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = KR_BLOCK;
-    bi.bmiHeader.biHeight = -KR_BLOCK;
+    bi.bmiHeader.biWidth = KR_SCRATCH;
+    bi.bmiHeader.biHeight = -KR_SCRATCH;
     bi.bmiHeader.biPlanes = 1;
     bi.bmiHeader.biBitCount = 32;
     bi.bmiHeader.biCompression = BI_RGB;
@@ -2202,40 +2249,70 @@ static bool KrRenderGlyph(wchar_t ch, uint8_t* alpha) {
     HBITMAP hb = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
     if (!hb || !bits) { DeleteDC(dc); return false; }
     HGDIOBJ oldB = SelectObject(dc, hb);
-    HFONT hf = CreateFontW(-17, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+    HFONT hf = CreateFontW(-KR_BLOCK, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                            HANGUL_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Malgun Gothic");
     HGDIOBJ oldF = SelectObject(dc, hf);
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, RGB(255, 255, 255));
-    ZeroMemory(bits, KR_BLOCK * KR_BLOCK * 4);
-    SIZE sz; sz.cx = 0; sz.cy = 0;
-    GetTextExtentPoint32W(dc, &ch, 1, &sz);
-    int tx = (KR_BLOCK - sz.cx) / 2;
-    int ty = (KR_BLOCK - sz.cy) / 2;
-    TextOutW(dc, tx, ty, &ch, 1);
+    ZeroMemory(bits, KR_SCRATCH * KR_SCRATCH * 4);
+    TextOutW(dc, 8, 8, &ch, 1);
     GdiFlush();
     const uint8_t* px = (const uint8_t*)bits;
-    for (int i = 0; i < KR_BLOCK * KR_BLOCK; ++i) {
-        unsigned b = px[i * 4], g = px[i * 4 + 1], r = px[i * 4 + 2];
-        unsigned v = r > g ? r : g; if (b > v) v = b;
-        alpha[i] = (uint8_t)v;
+    uint8_t gray[KR_SCRATCH * KR_SCRATCH];
+    int minx = KR_SCRATCH, maxx = -1, miny = KR_SCRATCH, maxy = -1;
+    for (int y = 0; y < KR_SCRATCH; ++y) {
+        for (int x = 0; x < KR_SCRATCH; ++x) {
+            const uint8_t* p = px + (y * KR_SCRATCH + x) * 4;
+            unsigned b = p[0], g = p[1], r = p[2];
+            unsigned v = r > g ? r : g; if (b > v) v = b;
+            gray[y * KR_SCRATCH + x] = (uint8_t)v;
+            if (v >= 24) {
+                if (x < minx) minx = x; if (x > maxx) maxx = x;
+                if (y < miny) miny = y; if (y > maxy) maxy = y;
+            }
+        }
     }
     SelectObject(dc, oldF);
     SelectObject(dc, oldB);
     DeleteObject(hf);
     DeleteObject(hb);
     DeleteDC(dc);
+    if (maxx < minx || maxy < miny) return false;
+    int iw = maxx - minx + 1, ih = maxy - miny + 1;
+    if (iw > KR_BLOCK || ih > KR_BLOCK) {
+        // ink larger than the cell: box-sample the ink box into the 10x10 cell
+        for (int y = 0; y < KR_BLOCK; ++y) {
+            int sy = miny + ((y * 2 + 1) * ih) / (KR_BLOCK * 2);
+            if (sy > maxy) sy = maxy;
+            for (int x = 0; x < KR_BLOCK; ++x) {
+                int sx = minx + ((x * 2 + 1) * iw) / (KR_BLOCK * 2);
+                if (sx > maxx) sx = maxx;
+                alpha[y * KR_BLOCK + x] = gray[sy * KR_SCRATCH + sx] >= KR_INK_THR ? 255 : 0;
+            }
+        }
+        return true;
+    }
+    int dx = (KR_BLOCK - iw) / 2 - minx;   // scratch x + dx -> cell x
+    int dy = (KR_BLOCK - ih) / 2 - miny;   // scratch y + dy -> cell y
+    for (int y = 0; y < ih; ++y) {
+        for (int x = 0; x < iw; ++x) {
+            int cx = minx + x + dx, cy = miny + y + dy;
+            if (cx < 0 || cx >= KR_BLOCK || cy < 0 || cy >= KR_BLOCK) continue;
+            if (gray[(miny + y) * KR_SCRATCH + (minx + x)] >= KR_INK_THR) alpha[cy * KR_BLOCK + cx] = 255;
+        }
+    }
     return true;
 }
 
+// Our codes advance by exactly one 10-px cell (KR_ADVANCE).  The game's cursor advance is
+// (widthTbl[char]*[0x7B33D0] + glyphH/2)/glyphH and entryWidth [0x7B33D0] = glyphH = 10
+// in font mode 2, so widthTbl = 10 gives a 10 px step; 0x4E6F20 (word width / wrap) uses
+// the same formula, so wrapping and centring stay consistent.
 static void KrApplyWidths() {
     int n = (int)g_krSylList.size();
     if (n > KR_MAX_SYL) n = KR_MAX_SYL;
-    uint32_t wm = 0;
-    FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'M', &wm);
-    int adv = (int)wm;
-    if (adv < 3 || adv > 40) adv = 10;
+    int adv = KR_ADVANCE;
     g_krAdvance = adv;
     if (n > 0 && !IsBadReadPtr((const void*)(uintptr_t)VA_FLT_WTBL_MODE2, 256)) {
         uint8_t* wt = (uint8_t*)(uintptr_t)VA_FLT_WTBL_MODE2;
@@ -2316,34 +2393,36 @@ static void EnsureKrBaked() {
     uint8_t alpha[KR_BLOCK * KR_BLOCK];
     int ok = 0;
     ZeroMemory(g_krMap, sizeof(g_krMap));
+    // Page 1 is not used by the 10-px font mode (its map uses pages 5..7), so wipe the whole
+    // page first: the class-1 quad block [x-10,x+10] x [y,y+20] around each 10x10 cell is
+    // drawn too and must be transparent outside the glyph cell.
+    memset((void*)(uintptr_t)lp, 0, (size_t)pitch * 256u);
     for (int i = 0; i < n; ++i) {
         int col = i % KR_COLS, row = i / KR_COLS;
         if (row >= KR_ROWS) break;
-        int bx = col * KR_BLOCK, by = row * KR_BLOCK;
+        int bx = KR_X0 + col * KR_PITCH_X, by = row * KR_PITCH_Y;
         if (!KrRenderGlyph(g_krSylList[i], alpha)) continue;
         for (int ry = 0; ry < KR_BLOCK; ++ry) {
             uint16_t* rowp = (uint16_t*)(uintptr_t)(lp + (uint32_t)(by + ry) * (uint32_t)pitch + (uint32_t)bx * 2u);
             const uint8_t* ar = alpha + ry * KR_BLOCK;
             for (int rx = 0; rx < KR_BLOCK; ++rx) {
-                unsigned a = ar[rx];
-                uint16_t v = 0;
-                if (a >= 16) {
-                    unsigned a4 = a >> 4; if (a4 > 15) a4 = 15;
-                    v = (uint16_t)((a4 << 12) | 0x0FFFu);   // RGBA4444: white RGB, alpha = coverage
-                }
-                rowp[rx] = v;
+                // RGBA4444: white RGB (0x0FFF) + alpha 0xF for ink, 0x0000 for empty
+                rowp[rx] = (ar[rx] >= 128) ? (uint16_t)0xF0FFu : (uint16_t)0x0000u;
             }
         }
         uint8_t* e = &g_krMap[(KR_CODE_BASE + i) * 6];
         e[0] = (uint8_t)KR_ATLAS_PAGE;
         *(uint16_t*)(e + 1) = (uint16_t)bx;
         *(uint16_t*)(e + 3) = (uint16_t)by;
-        e[5] = 0;   // class 0: 0x452440 samples the 20x20 block [x,x+20] x [y,y+20]
+        e[5] = 1;   // class 1: 0x452440 draws triangle (X-10,Y)(X+10,Y)(X+10,Y+20) sampling
+                    // texels [x-10,x+10] x [y,y+20]; the 10x10 cell [X,X+10]x[Y,Y+10] maps
+                    // 1:1 onto our glyph texels [x,x+10] x [y,y+10] (same cell as the game's
+                    // own 10-px font; class 0 was v9's diagonal-tear bug)
         ++ok;
     }
     hr = pUnlock((void*)(uintptr_t)surf, NULL);
-    TLog("[FLT3D_KR] baked %d/%d glyphs on page%d (%dx%d blocks, class0) Unlock hr=0x%08lX isCached=%u",
-         ok, n, KR_ATLAS_PAGE, KR_COLS, KR_BLOCK, (unsigned long)hr, *(const uint8_t*)(p + 0x88));
+    TLog("[FLT3D_KR] baked %d/%d glyphs on page%d (%dx%d cells, class1, advance=%d) Unlock hr=0x%08lX isCached=%u",
+         ok, n, KR_ATLAS_PAGE, KR_COLS, KR_BLOCK, KR_ADVANCE, (unsigned long)hr, *(const uint8_t*)(p + 0x88));
     uint32_t wSP = 0, wA = 0, wM = 0, wW = 0, wI = 0, w0 = 0;
     FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)' ', &wSP);
     FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'A', &wA);
@@ -2352,7 +2431,7 @@ static void EnsureKrBaked() {
     FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'I', &wI);
     FltReadU8(VA_FLT_WTBL_MODE2 + (uint32_t)'0', &w0);
     KrApplyWidths();
-    TLog("[FLT3D_KR] mode2 widthTbl: ' '=%u A=%u M=%u W=%u I=%u 0=%u -> korean advance=%d", wSP, wA, wM, wW, wI, w0, g_krAdvance);
+    TLog("[FLT3D_KR] mode2 widthTbl: ' '=%u A=%u M=%u W=%u I=%u 0=%u -> korean advance=%d (fixed KR_ADVANCE)", wSP, wA, wM, wW, wI, w0, g_krAdvance);
     if (ok > 0) g_krState = 1;
     InterlockedExchange(&g_krBusy, 0);
 }
@@ -2970,7 +3049,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         GetModuleFileNameA(NULL, g_exePath, MAX_PATH);
 
         SYSTEMTIME st; GetLocalTime(&st);
-        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v9 front-end Korean + HW-3D (hw3d=1) FLT flight Korean glyph atlas ===", LOG_VER);
+        Log("=== XWA joystick BRIDGE %s (dsound.dll proxy): v4 FF2 bridge unchanged + v10 front-end Korean + HW-3D (hw3d=1) FLT flight Korean 10x10 class-1 glyph atlas ===", LOG_VER);
         Log("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         Log("# The game's WinMM joystick calls are ANSWERED BY THIS BRIDGE (v3 was diagnostic only):");
         Log("#   joyGetNumDevs()      -> 16        (only id 0 succeeds, so XWA accepts just the virtual stick)");
@@ -2990,7 +3069,7 @@ BOOL APIENTRY DllMain(HMODULE hMod, DWORD reason, LPVOID) {
         InitializeCriticalSection(&g_tcs);
         g_tcsInit = true;
         fopen_s(&g_tlog, TEXTLOG_FN, "w");
-        TLog("=== XWA Korean patch v9 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP front-end + FLT flight Korean + [FLT3D] diagnostics + HW-3D [FLT3D_KR] Korean glyph atlas) ===");
+        TLog("=== XWA Korean patch v10 text log (dsound.dll: joystick bridge v4 unchanged + FE/FEL/FEL6/FEP front-end + FLT flight Korean + [FLT3D] diagnostics + HW-3D [FLT3D_KR] Korean glyph atlas 10x10 class1) ===");
         TLog("time: %04d-%02d-%02d %02d:%02d:%02d  exe: %s", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, g_exePath);
         LoadDictionary();
         LoadFltDictionary();
